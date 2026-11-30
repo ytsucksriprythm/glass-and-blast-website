@@ -100,7 +100,9 @@ const ACTIVE_STATUS_KEYS = STATUS_KEYS.filter(s => s !== 'cold');
 // one. Quote Booked (an on-site quote visit is on the calendar, no priced
 // quote sent yet) counts as Pipeline — it's no longer a raw, untouched lead.
 const LEADS_STATUSES: BookingStatus[] = ['uncontacted', 'contacted', 'cold'];
-const PIPELINE_STATUSES: BookingStatus[] = ['quote-booked', 'quoted', 'confirmed', 'completed', 'cancelled'];
+type BookingsView = 'leads' | 'pipeline' | 'completed';
+const COMPLETED_STATUSES: BookingStatus[] = ['completed'];
+const PIPELINE_STATUSES: BookingStatus[] = ['quote-booked', 'quoted', 'confirmed', 'cancelled'];
 
 const SERVICE_LABELS: Record<string, string> = {
   'window-washing':       'Window Washing',
@@ -1016,8 +1018,8 @@ function DashboardContent() {
   // Cold) and Pipeline (quoted onward). Purely a client-side filter over the
   // already-fetched `bookings` — see viewBookings below — so it can't starve
   // Overview's widgets (they read the same shared, unscoped fetch).
-  const [bookingsView, setBookingsView] = useState<'leads' | 'pipeline'>('leads');
-  const switchBookingsView = (v: 'leads' | 'pipeline') => { setBookingsView(v); setStatusFilter([]); setAttention(""); };
+  const [bookingsView, setBookingsView] = useState<BookingsView>('leads');
+  const switchBookingsView = (v: BookingsView) => { setBookingsView(v); setStatusFilter([]); setAttention(""); };
   const [showPaid, setShowPaid] = useState(true);
   // Default to the manual drag order, not createdAt — a booking's sortOrder
   // is null until someone drags it, and the API's sortOrder sort floats
@@ -1039,7 +1041,9 @@ function DashboardContent() {
     setQuery(search);
     setStatusFilter(params.get('status')?.split(',').filter(status => status && status !== 'facebook-lead-ad') ?? []);
     setServiceFilter(params.get('service')?.split(',').filter(Boolean) ?? []);
-    setBookingsView(params.get('view') === 'pipeline' || params.has('attention') ? 'pipeline' : 'leads');
+    const view = params.get('view');
+    setBookingsView(params.get('attention') === 'invoice' || view === 'completed' ? 'completed'
+      : view === 'pipeline' || params.has('attention') ? 'pipeline' : 'leads');
     setSortField(params.get('sort') ?? 'sortOrder');
     setSortOrder(params.get('order') === 'desc' ? 'desc' : 'asc');
     setShowPaid(params.get('paid') !== 'hide');
@@ -1446,12 +1450,13 @@ const openBooking = (id: string) => {
   // Leads vs Pipeline sub-tab, applied client-side on top of the shared fetch
   // (see bookingsView above) — never touches `bookings` itself, so Overview's
   // widgets (which read the same state) keep seeing everything.
-  const viewStatuses = bookingsView === 'leads' ? LEADS_STATUSES : PIPELINE_STATUSES;
+  const viewStatuses = bookingsView === 'leads' ? LEADS_STATUSES : bookingsView === 'completed' ? COMPLETED_STATUSES : PIPELINE_STATUSES;
   const viewBookings = visibleBookings.filter(b => viewStatuses.includes(b.status) && (!attention || (attention === "invoice" ? b.status === "completed" && !b.paid && !invoicedBookingIds.has(b.id) : needsJobDate(b, acceptedIds))));
   // Counts for the Leads/Pipeline toggle badges — always both, regardless of
   // which view is currently active, so the count on the OTHER tab is visible too.
   const leadsCount = visibleBookings.filter(b => LEADS_STATUSES.includes(b.status)).length;
   const pipelineCount = visibleBookings.filter(b => PIPELINE_STATUSES.includes(b.status)).length;
+  const completedCount = visibleBookings.filter(b => b.status === 'completed').length;
   // Cold leads get pulled out of the main list into their own collapsible
   // section below it — but only when browsing "All Status"; picking the
   // "Cold Lead" filter explicitly should still show them inline as normal.
@@ -1547,6 +1552,10 @@ const openBooking = (id: string) => {
                   <Layers className="w-3.5 h-3.5" /> Pipeline
                   <span className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none ${bookingsView === 'pipeline' ? 'bg-white/20' : 'bg-white/10'}`}>{pipelineCount}</span>
                 </button>
+                <button onClick={() => switchBookingsView('completed')} className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition-all ${bookingsView === 'completed' ? 'bg-sky-500 text-white shadow-sm shadow-sky-500/30' : 'text-slate-400 hover:text-white'}`}>
+                  <Check className="w-3.5 h-3.5" /> Completed
+                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none ${bookingsView === 'completed' ? 'bg-white/20' : 'bg-white/10'}`}>{completedCount}</span>
+                </button>
               </div>
             )}
             <button onClick={() => { setActiveTab('bookings'); setShowAdd(true); }} className="hidden sm:inline-flex items-center gap-2 px-4 py-2 bg-sky-500 hover:bg-sky-400 text-white text-sm font-semibold rounded-xl transition-all cursor-pointer">
@@ -1570,20 +1579,27 @@ const openBooking = (id: string) => {
         )}
         {activeTab === 'bookings' && (
           <div className="sm:hidden px-4 pt-3">
-            <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-white/10 bg-navy-900/60 p-1.5">
+            <div className="grid grid-cols-3 gap-1 rounded-2xl border border-white/10 bg-navy-900/60 p-1.5">
               <button
                 onClick={() => switchBookingsView('leads')}
-                className={`flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-bold cursor-pointer transition-all ${bookingsView === 'leads' ? 'bg-sky-500 text-white shadow-lg shadow-sky-500/25' : 'text-slate-400'}`}
+                className={`flex items-center justify-center gap-1 py-3 rounded-xl text-xs font-bold cursor-pointer transition-all ${bookingsView === 'leads' ? 'bg-sky-500 text-white shadow-lg shadow-sky-500/25' : 'text-slate-400'}`}
               >
                 <PhoneCall className="w-4 h-4" /> Leads
                 <span className={`min-w-[1.35rem] h-[1.35rem] px-1 rounded-full text-[11px] font-bold flex items-center justify-center ${bookingsView === 'leads' ? 'bg-white/20 text-white' : 'bg-white/10 text-slate-400'}`}>{leadsCount}</span>
               </button>
               <button
                 onClick={() => switchBookingsView('pipeline')}
-                className={`flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-bold cursor-pointer transition-all ${bookingsView === 'pipeline' ? 'bg-sky-500 text-white shadow-lg shadow-sky-500/25' : 'text-slate-400'}`}
+                className={`flex items-center justify-center gap-1 py-3 rounded-xl text-xs font-bold cursor-pointer transition-all ${bookingsView === 'pipeline' ? 'bg-sky-500 text-white shadow-lg shadow-sky-500/25' : 'text-slate-400'}`}
               >
                 <Layers className="w-4 h-4" /> Pipeline
                 <span className={`min-w-[1.35rem] h-[1.35rem] px-1 rounded-full text-[11px] font-bold flex items-center justify-center ${bookingsView === 'pipeline' ? 'bg-white/20 text-white' : 'bg-white/10 text-slate-400'}`}>{pipelineCount}</span>
+              </button>
+              <button
+                onClick={() => switchBookingsView('completed')}
+                className={`flex items-center justify-center gap-1 py-3 rounded-xl text-xs font-bold cursor-pointer transition-all ${bookingsView === 'completed' ? 'bg-sky-500 text-white shadow-lg shadow-sky-500/25' : 'text-slate-400'}`}
+              >
+                <Check className="w-4 h-4" /> Completed
+                <span className={`min-w-[1.35rem] h-[1.35rem] px-1 rounded-full text-[11px] font-bold flex items-center justify-center ${bookingsView === 'completed' ? 'bg-white/20 text-white' : 'bg-white/10 text-slate-400'}`}>{completedCount}</span>
               </button>
             </div>
           </div>

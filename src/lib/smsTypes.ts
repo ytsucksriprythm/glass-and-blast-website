@@ -1,6 +1,7 @@
 import { STAFF_PROFILES, type StaffProfile } from './staff';
 
 export const SMS_READ_EVENT = 'crm:sms-read';
+export const SMS_SENT_EVENT = 'crm:sms-sent';
 
 export type SmsReadState = Partial<Record<StaffProfile, { id: string; createdAt: string; readAt: string }>>;
 export type SmsReadReceipt = { profile: StaffProfile; source: 'crm' | 'chatgpt' };
@@ -39,6 +40,7 @@ export type SmsRoute = {
 export type SmsMessage = {
   id: string; kind: SmsKind; recordId: string | null; phone: string; body: string;
   direction: 'inbound' | 'outbound'; status: string; sid?: string; error?: string;
+  bookingIntro?: string;
   automatic?: boolean; actor: string; createdAt: string; updatedAt: string;
   provider?: SmsProvider; senderNumber?: string; segments?: number; estimatedCostAud?: number;
   submittedAt?: string; retryAt?: string; attempts?: number; bookingReminderHours?: BookingSmsReminderHours;
@@ -51,6 +53,7 @@ export type SmsPreference = 'opted-in' | 'opted-out';
 export const COLD_ACTIVITY_MS = 14 * 24 * 60 * 60 * 1000;
 
 export type SmsConversation = {
+  provider: SmsProvider;
   group: 'active' | 'inactive' | 'cold';
   phone: string;
   jobs: { id: string; name: string; address: string; status: string; scheduledAt?: string | null }[];

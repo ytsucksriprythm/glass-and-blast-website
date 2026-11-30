@@ -1,11 +1,11 @@
 import { buildConfirmationText, serviceText } from './bookingConfirmation';
 import { invoiceReminderOnHold } from './smartActionRules';
-import { isLarpPhone } from './larpPhones';
+import { isLarpPhone, LARP_SMS_PHONES } from './larpPhones';
 import { syncBookingStatusToSheet } from './metaLeads';
 ﻿import { createHash } from 'node:crypto';
 import twilio from 'twilio';
 import {
-  bookingStatusActivity, changeSms, contactUncontactedBooking, getBookingById, getBookings, getBookingsInRange, getInvoiceById, getInvoicesForBooking, getQuoteById, getSettings, getSms, getSmsPreference, hasSubmittedCustomerSms,
+  bookingStatusActivity, changeSms, contactUncontactedBooking, getBookingById, getBookings, getBookingsInRange, getInvoiceById, getInvoicesForBooking, getQuoteById, getSettings, getSms, getSmsPreference, hasSubmittedCustomerSms, listSmsRoutes,
   insertSms, listChatgptSmsReads, listLatestCustomerSms, listPendingCustomerSms, listSms, listSmsReadStates, listSmsWork, logActivity, setSmsPreference,
 } from './db';
 import { COLD_ACTIVITY_MS, smsMessageTime, australianMobile, BOOKING_SMS_REMINDERS, smsPhone, smsReadReceipts, type BookingSmsReminderHours, type SmsConversation, type SmsKind, type SmsMessage } from './smsTypes';
@@ -19,7 +19,7 @@ export type SmsTarget = {
   kind: Exclude<SmsKind, 'reply' | 'staff-alert' | 'welcome'>; recordId: string;
   bookingReminderHours?: BookingSmsReminderHours;
 };
-type SendInput = SmsTarget & { requestId?: string; text?: string; automatic?: boolean; reminderNumber?: number; expected?: { phone: string; body: string } };
+type SendInput = SmsTarget & { bookingIntro?: string; requestId?: string; text?: string; automatic?: boolean; reminderNumber?: number; expected?: { phone: string; body: string } };
 export class SmsError extends Error {
   constructor(message: string, public status = 409) { super(message); }
 }
@@ -163,6 +163,9 @@ async function updateResult(id: string, sid: string | undefined, status: string,
   }
 }
 
+const withBookingIntro = (kind: SmsKind, body: string, intro?: string) =>
+  kind === 'booking' && intro ? intro + '\n\n' + body : body;
+
 export async function dispatchSms(id: string) {
   if (!smsEnabled()) return getSms(id);
   const row = await getSms(id);
@@ -182,7 +185,7 @@ export async function dispatchSms(id: string) {
   if (row.kind !== 'reply' && row.kind !== 'staff-alert' && row.kind !== 'welcome' && row.recordId) {
     try {
       const current = await resolveSmsTarget({ kind: row.kind, recordId: row.recordId, bookingReminderHours: row.bookingReminderHours }, true, row.automatic);
-      if (current.phone !== row.phone || (row.kind !== 'manual' && current.body !== row.body) || (row.automatic && row.kind === 'invoice' && !current.completed)) {
+      if (current.phone !== row.phone || (row.kind !== 'manual' && withBookingIntro(row.kind, current.body, row.bookingIntro) !== row.body) || (row.automatic && row.kind === 'invoice' && !current.completed)) {
         throw new SmsError('The booking or document changed before dispatch.');
       }
     } catch (error) {
@@ -253,7 +256,8 @@ export async function sendSms(input: SendInput, actor: string) {
   if (!smsEnabled() && !(await getSettings()).larpModeActive) throw new SmsError('Customer SMS sending is disabled.', 503);
   const target = await resolveSmsTarget(input, true, input.automatic);
   if (input.automatic && input.kind === 'invoice' && !target.completed) return null;
-  const body = input.kind === 'manual' ? formatCustomerSms(input.text?.trim() ?? '') : target.body;
+  const body = input.kind === 'manual' ? formatCustomerSms(input.text?.trim() ?? '') :
+    withBookingIntro(input.kind, target.body, input.bookingIntro);
   if (input.expected && (target.phone !== input.expected.phone || body !== input.expected.body)) {
     throw new SmsError('The recipient or message changed. Review the latest suggestion.');
   }
@@ -300,7 +304,7 @@ export async function sendSms(input: SendInput, actor: string) {
   if (!route.senderNumber) throw new SmsError('The assigned SMS sender is not configured.', 503);
   await insertSms({ id, kind: input.kind, recordId, phone: target.phone, body, direction: 'outbound',
     provider: route.provider, senderNumber: route.senderNumber, ...smsAccounting(body, route.provider),
-    status: 'pending', actor, automatic: input.automatic, bookingReminderHours: input.bookingReminderHours,
+    status: 'pending', actor, automatic: input.automatic, bookingIntro: input.bookingIntro, bookingReminderHours: input.bookingReminderHours,
     createdAt: now, updatedAt: now });
   return dispatchSms(id);
 }
@@ -504,12 +508,25 @@ export async function runSmsCron() {
 export async function listSmsConversations(incomingOnly = false, profile?: StaffProfile) {
   const latest = listLatestCustomerSms(incomingOnly, undefined, true);
   const latestIncoming = incomingOnly ? latest : listLatestCustomerSms(true, undefined, true);
-  const [bookings, messages, incoming, states, chatgpt, previews] = await Promise.all([
+  const [bookings, messages, incoming, states, chatgpt, previews, routes, settings] = await Promise.all([
     getBookings(), latest, latestIncoming,
     profile ? listSmsReadStates() : null,
     profile ? latestIncoming.then(rows => listChatgptSmsReads(rows.map(row => row.id))) : Promise.resolve<Record<string, StaffProfile[]>>({}),
     incomingOnly ? latest : listLatestCustomerSms(),
+    listSmsRoutes(), getSettings(),
   ]);
+  const routeByPhone = new Map(routes.map(route => [route.phone, route]));
+  const newProvider = settings.smsDataFlowsNewConversations ? 'dataflows' : 'twilio';
+  const routing = (phone: string, message?: SmsMessage) => {
+    if (isLarpPhone(phone) || message?.id.startsWith('LARP-')) {
+      const legacyExample = LARP_SMS_PHONES.slice(0, 4).some(number => number === phone);
+      return { provider: legacyExample ? 'twilio' as const : 'dataflows' as const };
+    }
+    const route = routeByPhone.get(phone);
+    return {
+      provider: route?.provider ?? (message ? message.provider ?? 'twilio' : newProvider),
+    };
+  };
   const incomingPhones = new Set(incomingOnly ? messages.map(message => message.phone) : []);
   const conversations = new Map<string, SmsConversation>();
   const latestStatus = new Map<string, number>();
@@ -517,7 +534,7 @@ export async function listSmsConversations(incomingOnly = false, profile?: Staff
   for (const booking of bookings) {
     const phone = smsPhone(booking.phone ?? '');
     if (!phone || (incomingOnly && !incomingPhones.has(phone))) continue;
-    const conversation = conversations.get(phone) ?? { phone, jobs: [], group: 'active' as const };
+    const conversation = conversations.get(phone) ?? { phone, jobs: [], group: 'active' as const, ...routing(phone) };
     latestStatus.set(phone, Math.max(latestStatus.get(phone) ?? 0, Date.parse(bookingStatusActivity(booking)) || 0));
     conversation.jobs.push({
       id: booking.id, name: booking.name, address: [booking.address, booking.suburb].filter(Boolean).join(', '),
@@ -531,7 +548,7 @@ export async function listSmsConversations(incomingOnly = false, profile?: Staff
     const { phone, id, body, direction } = message;
     const createdAt = smsMessageTime(message);
     if (!smsPhone(phone)) continue;
-    conversations.set(phone, { ...conversations.get(phone), phone, group: 'active', jobs: conversations.get(phone)?.jobs ?? [],
+    conversations.set(phone, { ...conversations.get(phone), phone, group: 'active', jobs: conversations.get(phone)?.jobs ?? [], ...routing(phone, message),
       latest: { id, body, direction, createdAt } });
   }
   if (profile) for (const message of incoming) {

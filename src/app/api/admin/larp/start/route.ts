@@ -53,5 +53,5 @@ export async function POST(req: NextRequest) {
     'admin',
   );
 
-  return NextResponse.json({ bookings: bookings.length, invoices: invoices.length, recurring: recurring.length, pageViews: pageViews.length });
+  return NextResponse.json({ bookings: bookings.length, invoices: invoices.length, recurring: recurring.length, pageViews: pageViews.length, messages: messages.length });
 }

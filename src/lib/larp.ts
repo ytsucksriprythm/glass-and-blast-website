@@ -58,18 +58,32 @@ export function seedLarpFeatureExamples(bookings: Booking[], fakeColdLeads = tru
   overdue.status = 'completed';
   overdue.completedAt = at(44);
   overdue.quoteAmount = 480;
-  const sample = (job: Booking, direction: SmsMessage['direction'], body: string, age: number): SmsMessage => ({
-    id: job.id + '-sms-' + direction, sid: job.id + '-sms-' + direction, recordId: job.id, phone: job.phone,
-    kind: direction === 'inbound' ? 'reply' : 'manual', direction, body,
-    status: direction === 'inbound' ? 'received' : 'delivered', actor: 'LARP',
-    createdAt: at(age), updatedAt: at(age),
+  const more = bookings.slice(4, LARP_SMS_PHONES.length);
+  more.forEach((job, index) => {
+    job.phone = LARP_SMS_PHONES[index + 4];
+    job.email = '';
   });
-  return [
-    sample(active, 'outbound', 'Hi, would you like a quote for a window clean?', 2),
-    sample(active, 'inbound', 'Yes please. Could you include the flyscreens?', 1),
-    sample(inactive, 'outbound', 'Hi, just checking if you’re interested in a driveway clean.', 3),
-    sample(cold, 'outbound', 'Hi, would you like us to follow up on your quote?', 16),
-  ];
+  const sample = (job: Booking, direction: SmsMessage['direction'], body: string, age: number): SmsMessage => {
+    const id = job.id + '-sms-' + direction + '-' + age;
+    return { id, sid: id, recordId: job.id, phone: job.phone,
+      kind: direction === 'inbound' ? 'reply' : 'manual', direction, body,
+      status: direction === 'inbound' ? 'received' : 'delivered', actor: 'LARP',
+      createdAt: at(age), updatedAt: at(age) };
+  };
+  const threads = [
+    [active, 'Could I get a quote for the windows?', 'Sure. Are the flyscreens included?', 'Yes please, and the upstairs windows too.', 0.2],
+    [cold, 'How long is the quote valid for?', 'You have two weeks to decide. Happy to answer any questions.', 'Thanks, I will check with my partner.', 16],
+    [overdue, 'The job looks great, thanks!', 'Glad you are happy with it. The invoice is ready.', 'Could you resend the invoice link?', 0.1],
+    [more[0], 'Do you have any times this week?', 'I can do tomorrow at 10 am or 2 pm.', 'The 2 pm slot tomorrow works for me.', 0.05],
+    [more[1], 'Can you clean solar panels too?', 'Yes, how many panels are on the roof?', 'There are 14 panels, on a single-storey roof.', 0.3],
+    [more[2], 'Can I move my appointment?', 'Sure, what day would suit you better?', 'Could we move it to next Tuesday morning?', 0.4],
+    [more[3], 'Can I pay by card?', 'We can send a card payment link with your invoice.', 'Perfect, could you send it over?', 0.5],
+  ] as const;
+  return [sample(inactive, 'outbound', 'Are you still interested in a driveway and front path clean?', 3), ...threads.flatMap(([job, question, reply, followUp, age]) => job ? [
+    sample(job, 'inbound', question, age + 0.02),
+    sample(job, 'outbound', reply, age + 0.01),
+    sample(job, 'inbound', followUp, age),
+  ] : [])];
 }
 
 type Tier = 'premium' | 'upper' | 'mid' | 'value';

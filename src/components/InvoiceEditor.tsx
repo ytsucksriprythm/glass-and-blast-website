@@ -45,6 +45,7 @@ type Form = {
   items: ItemForm[];
   notes: string;
   payAccountName: string; payBsb: string; payAccountNumber: string;
+  cardPaymentUrl: string;
 };
 
 function todayStr(): string {
@@ -71,6 +72,7 @@ function fromInvoice(inv: Invoice): Form {
       ? inv.items.map(it => ({ description: it.description, detail: it.detail, serviceAddress: it.serviceAddress, date: it.date, amount: it.amount ? String(it.amount) : '' }))
       : [emptyItemForm()],
     notes: inv.notes,
+    cardPaymentUrl: inv.cardPaymentUrl ?? '',
     payAccountName: inv.payAccountName, payBsb: inv.payBsb, payAccountNumber: inv.payAccountNumber,
   };
 }
@@ -113,6 +115,7 @@ function blankForm(prefill: InvoicePrefill | undefined, staff: StaffProfile | nu
     }],
     notes: 'Thank you for your business.',
     ...documentPaymentDefaults(staff, []),
+    cardPaymentUrl: '',
   };
 }
 
@@ -394,7 +397,7 @@ export default function InvoiceEditor({ initial, prefill, returnHref, onChanged,
     paid: inv?.status === 'paid',
     cancelled: inv?.status === 'cancelled',
     paymentMethod: inv?.paymentMethod ?? null,
-    cardPayable: !!settings?.squareCardPaymentsEnabled && !!inv?.squarePaymentLinkUrl,
+    cardPayable: !f.cardPaymentUrl.trim() && !!settings?.squareCardPaymentsEnabled && !!inv?.squarePaymentLinkUrl,
     surchargePercent: settings?.squareSurchargePercent ?? SQUARE_SURCHARGE_PERCENT_FALLBACK,
   };
 
@@ -408,6 +411,7 @@ export default function InvoiceEditor({ initial, prefill, returnHref, onChanged,
     invoiceDate: f.invoiceDate, serviceDate: f.serviceDate, dueDate: f.dueDate,
     items: lineItems,
     notes: f.notes,
+    ...(staff ? { cardPaymentUrl: f.cardPaymentUrl.trim() || null } : {}),
     payAccountName: f.payAccountName, payBsb: f.payBsb, payAccountNumber: f.payAccountNumber,
     bookingId: linkedIds[0] ?? null,
     bookingIds: linkedIds,
@@ -883,6 +887,13 @@ export default function InvoiceEditor({ initial, prefill, returnHref, onChanged,
               <div><L>BSB</L><input className="form-input text-base sm:text-sm" value={f.payBsb} onChange={e => set('payBsb', e.target.value)} /></div>
               <div><L>Account no.</L><input className="form-input text-base sm:text-sm" value={f.payAccountNumber} onChange={e => set('payAccountNumber', e.target.value)} /></div>
             </div>
+            {staff && (
+              <label className="mt-3 block text-xs font-medium text-slate-300">
+                Card payment link (optional)
+                <input type="url" className="form-input mt-1 text-base sm:text-sm" value={f.cardPaymentUrl}
+                  onChange={e => set('cardPaymentUrl', e.target.value)} placeholder="https://" />
+              </label>
+            )}
           </Section>
 
           <Section title="Business details (from)">

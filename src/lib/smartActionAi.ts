@@ -39,10 +39,11 @@ export const analyzeSmsThread = (data: unknown) => geminiJson(
   'Read customer AND staff turns oldest to newest. Recommend one concrete outstanding action, or none if settled, unclear, or already handled. ' +
   'Never propose scheduled cleaning reminders, routine booking confirmations, automatic payment reminders, or duplicate a document already sent in response to the request. ' +
   'Move only when the customer asks to move an existing appointment to one definite time or accepts a staff proposal. For a time-only change use the appointment date only when clearly changing its time that day. ' +
-  'Book only after a customer accepts one definite date and time or staff explicitly confirms the agreed slot. Infer job versus quote visit only from clear context. ' +
+  'When staff offers multiple dates, use only the single option the customer accepts, including the time from the offer if they only repeat the day. A bare offer or an ambiguous choice is not agreement. Infer job versus quote visit only from clear context. ' +
+  'If the most recent turn is staff, return none unless that turn explicitly confirms an agreed slot missing from the calendar. If the appointment already matches the agreed slot, return none. ' +
   'Interpret relative dates from the timestamp of the turn that used them. Return localStart YYYY-MM-DDTHH:mm or empty. ' +
   'Use send_invoice for a requested existing invoice or receipt and send_quote for a requested existing quote. For a new or corrected document use reply to gather missing details. Never suggest sending the old document as a correction. Return an explicitly requested document number or empty. ' +
-  'For actionable requests lacking details, use reply with a short Australian English draft asking the necessary question. Avoid promising a price, work, payment status, or booking. Leave unused fields empty.',
+  'For a question you can answer from the thread, draft a short, natural Australian English reply with the actual answer. If a detail is missing, ask a specific question. Never draft a generic acknowledgement or say a member of the team will respond. Avoid unsupported promises about price, work, payment status, or booking. Leave unused fields empty.',
   data, threadDecision,
 );
 

@@ -87,7 +87,7 @@ export async function getAuthedProfile(token: string): Promise<RecurringJob | nu
 
 async function businessParty(): Promise<ContractParty> {
   const b = (await getBusinessProfiles().catch(() => []))[0] ?? BUSINESS_DEFAULTS;
-  return { name: b.fromName, tradingAs: b.fromTradingAs, abn: b.fromAbn, address: b.fromAddress, phone: b.fromPhone, email: b.fromEmail };
+  return { name: 'Lincoln Uren and Liam Ward', tradingAs: b.fromTradingAs, abn: b.fromAbn, address: b.fromAddress, phone: b.fromPhone, email: b.fromEmail };
 }
 
 // The agreement as it would be signed right now (unsigned profiles).

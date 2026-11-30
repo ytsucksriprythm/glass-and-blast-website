@@ -185,7 +185,6 @@ test('Smart Action approval, dismissal and partial bulk failure use the existing
 
     process.env.GEMINI_API_KEY = 'fixture';
     process.env.SMART_ACTIONS_GEMINI_ENABLED = 'true';
-    process.env.TWILIO_SMS_ENABLED = 'false';
     const nextDate = addDays(today, 4);
     const decision = context.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
       const request = JSON.parse(String(options.body));
@@ -206,10 +205,14 @@ test('Smart Action approval, dismissal and partial bulk failure use the existing
     }
     const schedule = (await service.listSmartActions(c.phone)).actions.find(action => action.kind === 'schedule')!;
     assert.equal(schedule.title, 'Add to calendar');
+    assert.equal(schedule.calendarOnly, false);
+    assert.match(schedule.recipients[0].message, /BOOKING CONFIRMATION/);
     assert.equal((await db.getBookingById(c.id))?.scheduledAt ?? null, null);
     assert.equal((await service.respondToSmartAction(schedule.id, 'approve', schedule.preview, 'Liam', c.phone))?.status, 'completed');
     assert.equal((await db.getBookingById(c.id))?.scheduledAt, sydneyLocalToIso(nextDate + 'T15:00'));
     assert.equal((await db.getBookingById(c.id))?.status, 'confirmed');
+    assert.equal(submitted.at(-1)?.Body, schedule.recipients[0].message);
+    assert.equal((await service.listSmartActions(c.phone)).actions.length, 0);
     assert.equal(decision.mock.callCount(), 1);
   } finally {
     process.chdir(cwd);

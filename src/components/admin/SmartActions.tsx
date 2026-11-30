@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { Check, ChevronDown, X } from 'lucide-react';
+import { SMS_SENT_EVENT } from '@/lib/smsTypes';
 import type { SmartAction, SmartActionRecord } from '@/lib/smartActionTypes';
 
 type PreviewAction = SmartAction & { preview?: string };
@@ -27,13 +28,21 @@ export default function SmartActions({ demoRequested = false }: { demoRequested?
 
   useEffect(() => {
     const controller = new AbortController();
-    const update = () => { if (!document.hidden) void refresh(controller.signal); };
-    update();
-    const timer = window.setInterval(update, 60_000);
+    let loading = false;
+    const update = async () => {
+      if (document.hidden || loading) return;
+      loading = true;
+      try { await refresh(controller.signal); }
+      finally { loading = false; }
+    };
+    void update();
+    const timer = window.setInterval(update, 30_000);
+    window.addEventListener(SMS_SENT_EVENT, update);
     document.addEventListener('visibilitychange', update);
     return () => {
       controller.abort();
       window.clearInterval(timer);
+      window.removeEventListener(SMS_SENT_EVENT, update);
       document.removeEventListener('visibilitychange', update);
     };
   }, [refresh]);
@@ -62,6 +71,7 @@ export default function SmartActions({ demoRequested = false }: { demoRequested?
       const result = payload.result;
       const headline = result?.status === 'executing' ? 'This action is already being processed.'
         : result?.status === 'dismissed' || !result ? 'Suggestion dismissed.'
+        : result.status === 'expired' ? 'This suggestion changed. Review the latest list.'
         : result.status === 'failed' ? 'Some actions need attention.'
         : result.results.some(row => row.status === 'queued') ? 'SMS queued.' : 'Action completed.';
       setFeedback({

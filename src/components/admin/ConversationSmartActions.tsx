@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, RefreshCw } from 'lucide-react';
+import { SMS_SENT_EVENT } from '@/lib/smsTypes';
 import type { SmartAction, SmartActionRecord } from '@/lib/smartActionTypes';
 
 type Suggestion = SmartAction & { preview: string };
@@ -13,13 +14,14 @@ export default function ConversationSmartActions({ phone }: { phone: string }) {
   const [working, setWorking] = useState(false);
   const [feedback, setFeedback] = useState('');
   const request = useRef<AbortController | null>(null);
+  const responding = useRef(false);
 
-  const update = useCallback(async (refresh = false) => {
+  const update = useCallback(async (refresh = false, background = false) => {
+    if (responding.current || (background && request.current)) return;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    setWorking(true);
-    setFeedback('');
+    if (!background) { setWorking(true); setFeedback(''); }
     try {
       const response = await fetch('/api/admin/smart-actions?' + new URLSearchParams({ phone, ...(refresh && { refresh: '1' }) }), {
         cache: 'no-store', signal: controller.signal,
@@ -29,20 +31,35 @@ export default function ConversationSmartActions({ phone }: { phone: string }) {
       if (controller.signal.aborted) return;
       setActions(data.actions);
       setSmsEnabled(data.smsEnabled);
-      if (!data.actions.length) setFeedback('No action suggested for this conversation.');
+      if (!background && !data.actions.length) setFeedback('No action suggested for this conversation.');
     } catch (error) {
-      if (!controller.signal.aborted) setFeedback(error instanceof Error ? error.message : 'Could not check this conversation.');
+      if (!controller.signal.aborted && !background) setFeedback(error instanceof Error ? error.message : 'Could not check this conversation.');
     } finally {
-      if (!controller.signal.aborted) setWorking(false);
+      if (request.current === controller) { request.current = null; setWorking(false); }
     }
   }, [phone]);
 
   useEffect(() => {
-    if (open) void update();
-    return () => request.current?.abort();
+    if (!open) return;
+    void update();
+    const check = () => { if (!document.hidden) void update(false, true); };
+    const timer = window.setInterval(check, 30_000);
+    window.addEventListener(SMS_SENT_EVENT, check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      request.current?.abort();
+      request.current = null;
+      window.clearInterval(timer);
+      window.removeEventListener(SMS_SENT_EVENT, check);
+      document.removeEventListener('visibilitychange', check);
+    };
   }, [open, update]);
 
   async function respond(action: Suggestion, operation: 'approve' | 'dismiss') {
+    if (responding.current) return;
+    responding.current = true;
+    request.current?.abort();
+    request.current = null;
     setWorking(true);
     setFeedback('');
     try {
@@ -55,11 +72,14 @@ export default function ConversationSmartActions({ phone }: { phone: string }) {
       if (!response.ok) throw new Error(data.error || 'Could not complete the action.');
       setActions(items => items.filter(item => item.id !== action.id));
       setFeedback(operation === 'dismiss' ? 'Suggestion denied.' :
+        data.result?.status === 'expired' ? 'This suggestion changed. Review the latest conversation.' :
         data.result?.results.map(result => result.detail).join(' ') || 'Action is already being processed.');
     } catch (error) {
       setFeedback(error instanceof Error ? error.message : 'Could not complete the action.');
     } finally {
+      responding.current = false;
       setWorking(false);
+      void update(false, true);
     }
   }
 
@@ -82,7 +102,7 @@ export default function ConversationSmartActions({ phone }: { phone: string }) {
           <button type="button" onClick={() => void respond(action, 'approve')}
             disabled={working || (!action.calendarOnly && !smsEnabled)}
             className="min-h-9 rounded-md bg-emerald-400/15 px-2 font-semibold text-emerald-200 disabled:opacity-50">
-            {action.calendarOnly || action.kind === 'send-invoice' || action.kind === 'send-quote' ? action.title : 'Approve and send'}
+            {action.calendarOnly || action.kind === 'send-invoice' || action.kind === 'send-quote' ? action.title : ['schedule', 'reschedule'].includes(action.kind) ? 'Book and send confirmation' : 'Approve and send'}
           </button>
           <button type="button" onClick={() => void respond(action, 'dismiss')} disabled={working}
             className="min-h-9 rounded-md px-2 text-slate-300 hover:bg-white/10 disabled:opacity-50">Deny</button>

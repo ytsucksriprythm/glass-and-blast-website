@@ -24,7 +24,8 @@ type Plan = {
   threadVersion?: string;
 };
 type ActionPlan = { action: SmartAction; plans: Plan[]; priority: number; value: number };
-const confirmation = (job: Booking) => buildConfirmationText(job) + '\n\nReply STOP to opt out.';
+const bookingIntro = (job: Booking) => 'Hi ' + first(job.name) + ', we\'ve locked you in for the time you chose. Here are your booking details:';
+const confirmation = (job: Booking) => bookingIntro(job) + '\n\n' + buildConfirmationText(job) + '\n\nReply STOP to opt out.';
 const first = (name: string) => name.trim().split(/\s+/)[0] || 'there';
 const hash = (...parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 const invoiceCooldown = () => {
@@ -40,7 +41,8 @@ const aiCache = new Map<string, ReturnType<typeof smartSmsIntent>>();
 const threadCache = new Map<string, ReturnType<typeof analyzeSmsThread>>();
 const rankCache = new Map<string, ReturnType<typeof rankSmartActions>>();
 const threadRows = (history: SmsMessage[]) => history.filter(row =>
-  activeSms.has(row.status) && !['welcome', 'staff-alert'].includes(row.kind) && !isControl(row.body) && row.body.trim()).slice(0, 12);
+  activeSms.has(row.status) && !['welcome', 'staff-alert', 'reminder', 'booking-reminder'].includes(row.kind) && !isControl(row.body) && row.body.trim())
+  .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).slice(0, 12);
 const threadVersion = (rows: SmsMessage[]) => hash(rows.map(row => [row.id, row.body]));
 const documentAlreadySending = (history: SmsMessage[], target: SmsTarget, requestAt: number) => history.some(row =>
   row.direction === 'outbound' && row.kind === target.kind && row.recordId === target.recordId &&
@@ -117,16 +119,19 @@ async function generate(phoneFilter?: string, refresh = false): Promise<ActionPl
     const linked = byPhone.get(phone) ?? [];
     const related = rows.find(row => row.recordId && linked.some(job => job.id === row.recordId))?.recordId;
     const latest = rows[0];
+    if (latest.direction === 'outbound' && (latest.kind !== 'manual' || latest.automatic)) return;
     const version = threadVersion(rows);
     const upcoming = linked.filter(job => ['confirmed', 'quote-booked'].includes(job.status) && Date.parse(job.scheduledAt ?? '') > now);
     const unscheduled = linked.filter(job => !job.scheduledAt && ['uncontacted', 'contacted', 'quoted', 'confirmed', 'quote-booked'].includes(job.status));
     const choose = (jobs: Booking[]) => jobs.find(job => job.id === related) ?? (jobs.length === 1 ? jobs[0] : undefined);
     const current = choose(upcoming);
-    const cacheKey = hash(version, current?.id, current?.scheduledAt, !!choose(unscheduled));
+    const booking = current ?? choose(unscheduled);
+    const cacheKey = hash(version, booking?.id, booking?.status, booking?.scheduledAt);
     if (refresh) threadCache.delete(cacheKey);
     const decision = await cacheResult(threadCache, cacheKey, () => analyzeSmsThread({
       timezone: 'Australia/Sydney', existingAppointment: toSydney(current?.scheduledAt)?.label ?? null,
       today,
+      bookingStatus: booking?.status ?? null,
       hasUnscheduledBooking: !!choose(unscheduled),
       turns: [...rows].reverse().map(row => ({
         speaker: row.direction === 'inbound' ? 'customer' : 'staff',
@@ -136,7 +141,7 @@ async function generate(phoneFilter?: string, refresh = false): Promise<ActionPl
     }));
     if (!decision) return;
     handledThreads.add(phone);
-    if (decision.action === 'none') return;
+    if (decision.action === 'none' || (latest.direction === 'outbound' && !['move', 'book_job', 'book_quote'].includes(decision.action))) return;
     const add = (item: Plan) => {
       plans.push({ ...item, threadVersion: version, action: { ...item.action, messageId: latest.id,
         customerSms: rows.find(row => row.direction === 'inbound')?.body } });
@@ -151,13 +156,21 @@ async function generate(phoneFilter?: string, refresh = false): Promise<ActionPl
       const status = moving ? undefined : decision.action === 'book_quote' ? 'quote-booked' : 'confirmed';
       const oldDuration = Date.parse(job.scheduledEnd ?? '') - Date.parse(job.scheduledAt ?? '');
       const end = new Date(Date.parse(start) + (oldDuration > 0 ? oldDuration : (status === 'quote-booked' ? 60 : 120) * 60_000)).toISOString();
-      if (overlapsBooking(jobs, job.id, start, end)) return;
+      if (overlapsBooking(jobs, job.id, start, end)) {
+        if (latest.direction === 'inbound') {
+          const text = 'Hi ' + first(job.name) + ', that time is no longer available. Would another day or time work for you?';
+          add(manual('clarify', [...identity, job.id, start], 'Offer to find another time', 'The requested time overlaps another booking.', job.name, phone, text, 1, 0, job.id));
+        }
+        return;
+      }
       const label = toSydney(start)?.label;
+      const calendarOnly = latest.direction === 'outbound';
       const item = plan(moving ? 'reschedule' : 'schedule', [...identity, job.id, job.updatedAt, start, end, status],
         moving ? 'Update calendar' : 'Add to calendar', `${job.name} · ${label} · ${status === 'quote-booked' || job.status === 'quote-booked' && moving ? 'quote visit' : 'job'}`,
-        job.name, phone, '', { kind: 'booking', recordId: job.id }, 1, 0, undefined,
+        job.name, phone, calendarOnly ? '' : confirmation({ ...job, scheduledAt: start, scheduledEnd: end }),
+        { kind: 'booking', recordId: job.id }, 1, 0, undefined,
         { id: job.id, before: job.scheduledAt ?? null, endBefore: job.scheduledEnd, updatedAt: job.updatedAt, start, end, status });
-      add({ ...item, action: { ...item.action, calendarOnly: true } });
+      add({ ...item, action: { ...item.action, calendarOnly } });
       return;
     }
     if (decision.action === 'send_invoice' || decision.action === 'send_quote') {
@@ -228,8 +241,8 @@ async function generate(phoneFilter?: string, refresh = false): Promise<ActionPl
   const inbound = [...histories.entries()].flatMap(([phone, history]) => {
     if (!australianMobile(phone) || optedOut.has(phone) || handledThreads.has(phone)) return [];
     const received = history.find(row => row.direction === 'inbound' && !isControl(row.body) && row.body.trim());
-    if (!received || history.some(row => row.direction === 'outbound' && row.kind !== 'welcome' &&
-      activeSms.has(row.status) && lastActivity(row) >= Date.parse(received.createdAt))) return [];
+    if (!received || history.some(row => row.direction === 'outbound' && !['welcome', 'staff-alert', 'reminder', 'booking-reminder'].includes(row.kind) &&
+      activeSms.has(row.status) && row.createdAt >= received.createdAt)) return [];
     return [{ phone, received }];
   });
   if (!settings.smartActionsAiEnabled) aiCache.clear();
@@ -249,16 +262,16 @@ async function generate(phoneFilter?: string, refresh = false): Promise<ActionPl
     if (intent.intent === 'reschedule' || intent.intent === 'cancel') {
       const start = intent.localStart && sydneyLocalToIso(intent.localStart);
       const before = job?.scheduledAt;
-      if (intent.intent === 'reschedule' && job && before && start && Date.parse(start) > now && start !== before) {
+      if (start && start === before) continue;
+      if (intent.intent === 'reschedule' && job && before && start && Date.parse(start) > now) {
         const duration = Date.parse(job.scheduledEnd ?? '') - Date.parse(before);
         const end = new Date(Date.parse(start) + (duration > 0 ? duration : 120 * 60_000)).toISOString();
         if (!overlapsBooking(jobs, job.id, start, end)) {
-          const automated = smsAutomation();
-          const item = plan('reschedule', [received.id, job.id, before, start], automated ? 'Update calendar' : `Move ${customer}’s booking`,
-            automated ? `Reschedule ${customer} to ${toSydney(start)?.label}.` : `Reschedule to ${toSydney(start)?.label} and text the updated confirmation.`,
-            customer, phone, automated ? '' : confirmation({ ...job, scheduledAt: start, scheduledEnd: end }),
+          const item = plan('reschedule', [received.id, job.id, before, start], `Move ${customer}’s booking`,
+            `Reschedule to ${toSydney(start)?.label} and text the updated confirmation.`,
+            customer, phone, confirmation({ ...job, scheduledAt: start, scheduledEnd: end }),
             { kind: 'booking', recordId: job.id }, 1, 0, undefined, { id: job.id, before, endBefore: job.scheduledEnd, start, end });
-          addReply(automated ? { ...item, action: { ...item.action, calendarOnly: true } } : item);
+          addReply(item);
           continue;
         }
       }
@@ -267,11 +280,7 @@ async function generate(phoneFilter?: string, refresh = false): Promise<ActionPl
         : `Hi ${first(customer === phone ? '' : customer)}, thanks for getting in touch about moving your booking. Could you send through your preferred date and time and an alternative that works for you?`;
       addReply(manual('clarify', [received.id, intent.intent], `Reply to ${customer} about their booking`,
         'Send a clarification reply. The appointment stays as it is.', customer, phone, text, 1));
-      continue;
     }
-    if (now - Date.parse(received.createdAt) < 2 * 60 * 60_000) continue;
-    const text = `Hi ${first(customer === phone ? '' : customer)}, thanks for your message. We’ve received it and will get back to you as soon as we can.`;
-    addReply(manual('reply', [received.id], `Reply to ${customer}`, 'Acknowledge the unanswered customer message.', customer, phone, text, 3));
   }
 
   if (phoneFilter) {
@@ -373,16 +382,17 @@ async function execute(plan: Plan, actor: string): Promise<SmartActionResult> {
         (!action.calendarOnly && confirmation({ ...job, scheduledAt: move.start, scheduledEnd: move.end }) !== recipient.message)) {
       throw new Error('This booking changed. Review the latest suggestion.');
     }
-    const saved = await rescheduleBookingIfAvailable(job.id, move);
+    const saved = await rescheduleBookingIfAvailable(job.id, { ...move, skipAutomaticConfirmation: true });
     if (!saved) throw new Error('The booking or calendar changed. No appointment was moved.');
     await logActivity('booking.scheduled', (move.before ? 'Rescheduled' : 'Scheduled') + ' after customer SMS via Smart Actions',
       { bookingId: saved.id, scheduledAt: saved.scheduledAt, smartActionId: action.id }, actor).catch(() => {});
     if (action.calendarOnly) return { id: action.id, status: 'submitted', detail: 'Calendar updated.' };
     try {
-      const result = sendResult(action.id, await sendSms(target, actor));
-      return { ...result, detail: 'Booking moved. ' + result.detail };
+      const result = sendResult(action.id, await sendSms({ ...target, bookingIntro: bookingIntro(saved),
+        expected: { phone: recipient.phone, body: recipient.message } }, actor));
+      return { ...result, detail: 'Calendar updated. ' + result.detail };
     } catch (error) {
-      return { id: action.id, status: 'failed', detail: 'Booking moved. Confirmation SMS failed: ' +
+      return { id: action.id, status: 'failed', detail: 'Calendar updated. Confirmation SMS failed: ' +
         (error instanceof Error ? error.message : 'Unknown error') };
     }
   }

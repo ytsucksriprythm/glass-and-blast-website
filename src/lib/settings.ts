@@ -101,7 +101,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   recurringAutoBookEnabled: true,
   smsBookingReminderWeek: false,
   smartActionsAiEnabled: true,
-  smsDataFlowsNewConversations: false,
+  smsDataFlowsNewConversations: true,
   smsBookingReminderDay: false,
   smsBookingReminderHour: false,
   smsBookingReminderEnabledAt: {},

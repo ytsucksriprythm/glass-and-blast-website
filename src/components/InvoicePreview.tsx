@@ -31,7 +31,7 @@ function Field({ label, value }: { label: string; value: React.ReactNode }) {
  * surrounding app theme, so it looks the same in the dark admin editor and on
  * the public page, and prints cleanly.
  */
-export default function InvoicePreview({ invoice }: { invoice: InvoicePreviewData }) {
+export default function InvoicePreview({ invoice, cardPaymentButton }: { invoice: InvoicePreviewData; cardPaymentButton?: React.ReactNode }) {
   const title = invoice.isTaxInvoice ? 'Tax Invoice' : 'Invoice';
   const { subtotal, total } = computeTotals(invoice.items);
   const ref = invoice.number;
@@ -172,7 +172,8 @@ export default function InvoicePreview({ invoice }: { invoice: InvoicePreviewDat
               Please pay by bank transfer and use <span className="font-bold">{ref}</span> as the payment reference so we
               can match your payment.
             </p>
-            {invoice.cardPayable && (
+            {cardPaymentButton}
+            {invoice.cardPayable && !cardPaymentButton && (
               <p className="mt-2 text-sm text-sky-900">
                 Prefer to pay by card? Use the &quot;Pay by card&quot; button on this page (a {invoice.surchargePercent ?? SQUARE_SURCHARGE_PERCENT_FALLBACK}% card
                 surcharge applies, total <span className="font-bold">{money(cardTotal(total, invoice.surchargePercent))}</span>).

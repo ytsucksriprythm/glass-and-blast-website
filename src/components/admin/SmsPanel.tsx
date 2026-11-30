@@ -1,9 +1,9 @@
-﻿'use client';
+'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MessageSquare, Send } from 'lucide-react';
 import Link from 'next/link';
-import { australianMobile, hasReadSms, smsMessageTime, smsReadLabel, smsReadReceipts, SMS_READ_EVENT, type SmsMessage, type SmsPreference, type SmsReadState } from '@/lib/smsTypes';
+import { australianMobile, hasReadSms, smsMessageTime, smsReadLabel, smsReadReceipts, SMS_READ_EVENT, SMS_SENT_EVENT, type SmsMessage, type SmsPreference, type SmsReadState } from '@/lib/smsTypes';
 import type { StaffProfile } from '@/lib/staff';
 import type { Quote } from '@/lib/quote';
 import type { Invoice } from '@/lib/invoice';
@@ -114,6 +114,7 @@ export default function SmsPanel({ kind, recordId, needsApproval = false, onQuot
       if (result.approvedQuote) onQuoteApproved?.(result.approvedQuote);
       if (result.approvedInvoice) onInvoiceApproved?.(result.approvedInvoice);
       if (result.message) {
+        window.dispatchEvent(new Event(SMS_SENT_EVENT));
         if (chat) {
           keepAtBottom.current = true;
           setText('');

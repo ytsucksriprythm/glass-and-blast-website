@@ -574,6 +574,7 @@ export async function ensureSchema(): Promise<void> {
           first_viewed_at    TIMESTAMPTZ,
           last_viewed_at     TIMESTAMPTZ,
           payment_method     TEXT,
+          card_payment_url TEXT,
           square_payment_link_url TEXT,
           square_order_id    TEXT,
           square_payment_id  TEXT,
@@ -590,6 +591,7 @@ export async function ensureSchema(): Promise<void> {
       await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS owner_guest_id TEXT`;
       await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS booking_ids TEXT NOT NULL DEFAULT '[]'`;
       await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS payment_method TEXT`;
+      await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS card_payment_url TEXT`;
       await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS square_payment_link_url TEXT`;
       await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS square_order_id TEXT`;
       await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS square_payment_id TEXT`;
@@ -1097,7 +1099,7 @@ export async function contactUncontactedBooking(id: string): Promise<Booking | n
 }
 
 export async function rescheduleBookingIfAvailable(
-  id: string, slot: { before: string | null; endBefore?: string | null; start: string; end: string; status?: 'confirmed' | 'quote-booked'; updatedAt?: string },
+  id: string, slot: { before: string | null; endBefore?: string | null; start: string; end: string; status?: 'confirmed' | 'quote-booked'; updatedAt?: string; skipAutomaticConfirmation?: boolean },
 ): Promise<Booking | null> {
   const before = await getBookingById(id);
   if (!before || before.deletedAt || (slot.before && !['confirmed', 'quote-booked'].includes(before.status)) ||
@@ -1120,7 +1122,7 @@ export async function rescheduleBookingIfAvailable(
         RETURNING *`,
     ]);
     const saved = rows.length ? rowToBooking(rows[0]) : null;
-    if (saved) await bookingSmsTransition(before, saved);
+    if (saved && !slot.skipAutomaticConfirmation) await bookingSmsTransition(before, saved);
     return saved;
   }
   const rows = readFile();
@@ -1131,7 +1133,7 @@ export async function rescheduleBookingIfAvailable(
   rows[index] = { ...rows[index], status, scheduledAt: slot.start, scheduledEnd: slot.end, updatedAt: new Date().toISOString() };
   writeFile(rows);
   const saved = localCallingRecord(rows[index]).booking;
-  await bookingSmsTransition(before, saved);
+  if (!slot.skipAutomaticConfirmation) await bookingSmsTransition(before, saved);
   return saved;
 }
 
@@ -2492,6 +2494,7 @@ function rowToInvoice(r: any): Invoice {
     cancellationMessage: r.cancellation_message ?? '',
     replacementInvoiceId: r.replacement_invoice_id ?? null,
     paymentMethod: r.payment_method ?? null,
+    cardPaymentUrl: r.card_payment_url ?? null,
     squarePaymentLinkUrl: r.square_payment_link_url ?? null,
     squareOrderId: r.square_order_id ?? null,
     squarePaymentId: r.square_payment_id ?? null,
@@ -2648,6 +2651,7 @@ export async function createInvoice(input: InvoiceInput, createdBy: string | nul
       items, subtotal, total,
       notes: input.notes ?? '',
       payAccountName: input.payAccountName ?? '', payBsb: input.payBsb ?? '', payAccountNumber: input.payAccountNumber ?? '',
+      cardPaymentUrl: input.cardPaymentUrl ?? null,
       token: `inv_${crypto.randomBytes(12).toString('hex')}`,
       bookingId,
       bookingIds,
@@ -2665,7 +2669,7 @@ export async function createInvoice(input: InvoiceInput, createdBy: string | nul
         client_show, client_name, client_trn, client_file_no, client_claim_ref,
         invoice_date, service_date, due_date,
         items, subtotal, total, notes,
-        pay_account_name, pay_bsb, pay_account_number,
+        pay_account_name, pay_bsb, pay_account_number, card_payment_url,
         token, booking_id, booking_ids, owner_guest_id, payment_method, created_by
       ) VALUES (
         ${invoice.id}, ${invoice.number}, ${invoice.seq}, ${invoice.isTaxInvoice}, ${invoice.status},
@@ -2674,7 +2678,7 @@ export async function createInvoice(input: InvoiceInput, createdBy: string | nul
         ${invoice.client.show}, ${invoice.client.clientName}, ${invoice.client.trn}, ${invoice.client.fileNo}, ${invoice.client.claimRef},
         ${invoice.invoiceDate}, ${invoice.serviceDate}, ${invoice.dueDate},
         ${JSON.stringify(invoice.items)}, ${invoice.subtotal}, ${invoice.total}, ${invoice.notes},
-        ${invoice.payAccountName}, ${invoice.payBsb}, ${invoice.payAccountNumber},
+        ${invoice.payAccountName}, ${invoice.payBsb}, ${invoice.payAccountNumber}, ${invoice.cardPaymentUrl ?? null},
         ${invoice.token}, ${invoice.bookingId}, ${JSON.stringify(invoice.bookingIds)}, ${invoice.ownerGuestId}, ${invoice.paymentMethod}, ${createdBy}
       )
     `;
@@ -2700,6 +2704,7 @@ export async function createInvoice(input: InvoiceInput, createdBy: string | nul
     items, subtotal, total,
     notes: input.notes ?? '',
     payAccountName: input.payAccountName ?? '', payBsb: input.payBsb ?? '', payAccountNumber: input.payAccountNumber ?? '',
+    cardPaymentUrl: input.cardPaymentUrl ?? null,
     token: `inv_${crypto.randomBytes(12).toString('hex')}`,
     bookingId,
     bookingIds,
@@ -2730,7 +2735,7 @@ export async function insertRawInvoice(invoice: Invoice): Promise<void> {
         client_show, client_name, client_trn, client_file_no, client_claim_ref,
         invoice_date, service_date, due_date,
         items, subtotal, total, notes,
-        pay_account_name, pay_bsb, pay_account_number,
+        pay_account_name, pay_bsb, pay_account_number, card_payment_url,
         token, booking_id, booking_ids, owner_guest_id,
         created_at, updated_at, sent_at, paid_at, view_count, first_viewed_at, last_viewed_at
       ) VALUES (
@@ -2740,7 +2745,7 @@ export async function insertRawInvoice(invoice: Invoice): Promise<void> {
         ${invoice.client.show}, ${invoice.client.clientName}, ${invoice.client.trn}, ${invoice.client.fileNo}, ${invoice.client.claimRef},
         ${invoice.invoiceDate}, ${invoice.serviceDate}, ${invoice.dueDate},
         ${JSON.stringify(invoice.items)}, ${invoice.subtotal}, ${invoice.total}, ${invoice.notes},
-        ${invoice.payAccountName}, ${invoice.payBsb}, ${invoice.payAccountNumber},
+        ${invoice.payAccountName}, ${invoice.payBsb}, ${invoice.payAccountNumber}, ${invoice.cardPaymentUrl ?? null},
         ${invoice.token}, ${invoice.bookingId}, ${JSON.stringify(invoice.bookingIds)}, ${invoice.ownerGuestId},
         ${invoice.createdAt}, ${invoice.updatedAt}, ${invoice.sentAt}, ${invoice.paidAt}, ${invoice.viewCount}, ${invoice.firstViewedAt}, ${invoice.lastViewedAt}
       )
@@ -2838,6 +2843,7 @@ export async function updateInvoice(id: string, rawUpdates: Partial<Invoice>): P
         invoice_date = ${m.invoiceDate}, service_date = ${m.serviceDate}, due_date = ${m.dueDate},
         items = ${JSON.stringify(m.items)}, subtotal = ${m.subtotal}, total = ${m.total}, notes = ${m.notes},
         pay_account_name = ${m.payAccountName}, pay_bsb = ${m.payBsb}, pay_account_number = ${m.payAccountNumber},
+        card_payment_url = CASE WHEN ${rawUpdates.cardPaymentUrl !== undefined} THEN ${rawUpdates.cardPaymentUrl ?? null} ELSE card_payment_url END,
         booking_id = ${m.bookingId},
         booking_ids = ${JSON.stringify(m.bookingIds)},
         sent_at = ${m.sentAt ?? null}, paid_at = ${m.paidAt ?? null},
@@ -4255,6 +4261,13 @@ export async function getSmsBySid(sid: string): Promise<SmsMessage | null> {
   await ensureSchema();
   const rows = await sql`SELECT data FROM sms_messages WHERE data->>'sid' = ${sid}`;
   return rows[0]?.data as SmsMessage ?? null;
+}
+
+export async function listSmsRoutes(): Promise<SmsRoute[]> {
+  if (!sql) return Object.values(readSmsFile().routes ?? {});
+  await ensureSchema();
+  const rows = await sql`SELECT data FROM sms_routes`;
+  return rows.map(row => row.data as SmsRoute);
 }
 
 export async function smsRoutingSnapshot() {

@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getInvoices, createInvoice, getSettings, getBusinessProfiles, getPaymentProfiles, logActivity } from '@/lib/db';
 import { getActiveContext } from '@/lib/auth';
 import { documentBusinessDefaults, documentPaymentDefaults } from '@/lib/documentDefaults';
-import { type InvoiceInput } from '@/lib/invoice';
+import { parseCardPaymentUrl, type InvoiceInput } from '@/lib/invoice';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,6 +23,10 @@ export async function POST(req: NextRequest) {
     const items = Array.isArray(b.items) ? b.items : [];
     if (items.length === 0) {
       return NextResponse.json({ error: 'Add at least one line item' }, { status: 400 });
+    }
+    const cardPaymentUrl = parseCardPaymentUrl(b.cardPaymentUrl);
+    if (ctx.role === 'admin' && b.cardPaymentUrl != null && !cardPaymentUrl) {
+      return NextResponse.json({ error: 'Enter a valid HTTPS card payment link' }, { status: 400 });
     }
     const isTaxInvoice = !!b.isTaxInvoice;
     // Tax invoices always show the address; otherwise use whatever the
@@ -68,6 +72,7 @@ export async function POST(req: NextRequest) {
       payAccountName: b.payAccountName ?? payment.payAccountName,
       payBsb: b.payBsb ?? payment.payBsb,
       payAccountNumber: b.payAccountNumber ?? payment.payAccountNumber,
+      cardPaymentUrl: ctx.role === 'admin' ? cardPaymentUrl : null,
       bookingId: b.bookingId ?? null,
       bookingIds: Array.isArray(b.bookingIds) ? b.bookingIds.filter((x: unknown) => typeof x === 'string' && x) : [],
       // An invoice a guest creates belongs to them; admin invoices are unowned.

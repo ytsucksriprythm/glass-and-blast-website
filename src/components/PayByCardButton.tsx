@@ -20,7 +20,7 @@ export default function PayByCardButton({ token, href, label }: { token: string;
       target="_blank"
       rel="noopener noreferrer"
       onClick={logClick}
-      className="no-print mb-4 flex items-center justify-center gap-2 w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold transition-colors"
+      className="no-print mt-4 flex items-center justify-center gap-2 w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold transition-colors"
     >
       <CreditCard className="w-4 h-4" /> {label}
     </a>

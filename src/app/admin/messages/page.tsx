@@ -11,6 +11,11 @@ import { smsPhone, smsReadLabel, SMS_READ_EVENT, type SmsConversation } from '@/
 
 const nav = adminNavItems();
 const messagesPath = '/admin/messages';
+function ProviderLabel({ conversation }: { conversation: Pick<SmsConversation, 'provider'> }) {
+  if (conversation.provider !== 'twilio') return null;
+  return <span className="inline-flex shrink-0 rounded border border-white/15 px-1.5 py-0.5 text-[11px] font-medium text-slate-300">Twilio</span>;
+}
+
 const shortDate = new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Sydney', day: 'numeric', month: 'short' });
 const jobDate = new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Sydney', dateStyle: 'medium', timeStyle: 'short' });
 
@@ -120,6 +125,7 @@ function Messages() {
                           {item.unread && <><span className="sr-only">Unread </span><span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-sky-400" /></>}
                           <span className="truncate">{item.jobs[0]?.name || item.phone}</span>
                         </span>
+                        <ProviderLabel conversation={item} />
                         {item.latest && <time className="shrink-0 text-xs text-slate-300" dateTime={item.latest.createdAt}>{shortDate.format(new Date(item.latest.createdAt))}</time>}
                       </div>
                       <p className={'truncate text-sm ' + (item.unread ? 'font-semibold text-white' : 'text-slate-300')}>{item.latest ? (item.latest.direction === 'outbound' ? 'You: ' : '') + item.latest.body : item.phone}</p>
@@ -138,7 +144,10 @@ function Messages() {
               <div className="flex items-center gap-2">
                 <Link href={messagesPath} aria-label="Back to messages" className="flex size-11 shrink-0 items-center justify-center rounded-lg text-sky-300 md:hidden"><ArrowLeft className="size-5" /></Link>
                 <div className="min-w-0 py-1">
-                  <h2 className="truncate font-semibold text-white">{jobs[0]?.name || phone}</h2>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <h2 className="truncate font-semibold text-white">{jobs[0]?.name || phone}</h2>
+                    {conversation && <ProviderLabel conversation={conversation} />}
+                  </div>
                   {jobs[0]?.name && <p className="text-xs text-slate-300">{phone}</p>}
                 </div>
               </div>

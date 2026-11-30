@@ -1,7 +1,7 @@
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { getInvoiceById, getInvoiceByToken, updateInvoice, getSettings } from '@/lib/db';
-import { cardTotal, money } from '@/lib/invoice';
+import { cardTotal, money, parseCardPaymentUrl } from '@/lib/invoice';
 import { createSquarePaymentLink, squareConfigured } from '@/lib/square';
 import type { AppSettings } from '@/lib/settings';
 import InvoicePreview from '@/components/InvoicePreview';
@@ -55,14 +55,17 @@ export default async function PublicInvoicePage({ params }: { params: Promise<{ 
   let invoice = await getInvoiceByToken(token);
   if (!invoice) notFound();
   const settings = await getSettings();
-  invoice = await ensureSquareLink(invoice, settings);
+  const manualCardUrl = parseCardPaymentUrl(invoice.cardPaymentUrl);
+  if (!manualCardUrl) invoice = await ensureSquareLink(invoice, settings);
 
   const cancelled = invoice.status === 'cancelled';
   const replacement = cancelled && invoice.replacementInvoiceId && invoice.replacementInvoiceId !== invoice.id
     ? await getInvoiceById(invoice.replacementInvoiceId)
     : null;
   const replacementHref = replacement && replacement.status !== 'cancelled' ? `/invoice/${replacement.token}` : null;
-  const canPayByCard = settings.squareCardPaymentsEnabled && invoice.status !== 'paid' && !cancelled && !!invoice.squarePaymentLinkUrl;
+  const cardPaymentUrl = invoice.status === 'paid' || cancelled
+    ? null
+    : manualCardUrl ?? (settings.squareCardPaymentsEnabled ? invoice.squarePaymentLinkUrl : null);
 
   const invoiceDocument = (
     <div className="mx-auto w-full" style={{ maxWidth: '820px' }}>
@@ -75,15 +78,17 @@ export default async function PublicInvoicePage({ params }: { params: Promise<{ 
           {!cancelled && invoice.status !== 'paid' && <MarkPaidButton token={invoice.token} />}
         </div>
       </div>
-      {canPayByCard && (
-        <PayByCardButton
-          token={invoice.token}
-          href={invoice.squarePaymentLinkUrl!}
-          label={`Pay by card: ${money(cardTotal(invoice.total, settings.squareSurchargePercent))} (incl. card surcharge)`}
-        />
-      )}
       <div className="rounded-xl shadow-lg ring-1 ring-slate-200 overflow-hidden">
-        <InvoicePreview invoice={{ ...invoice, cancelled, paid: invoice.status === 'paid', paymentMethod: invoice.paymentMethod, cardPayable: canPayByCard, surchargePercent: settings.squareSurchargePercent }} />
+        <InvoicePreview
+          invoice={{ ...invoice, cancelled, paid: invoice.status === 'paid' }}
+          cardPaymentButton={cardPaymentUrl && (
+            <PayByCardButton
+              token={invoice.token}
+              href={cardPaymentUrl}
+              label={manualCardUrl ? 'Pay by card' : `Pay by card: ${money(cardTotal(invoice.total, settings.squareSurchargePercent))} (incl. card surcharge)`}
+            />
+          )}
+        />
       </div>
       <p className="no-print mt-6 text-center text-slate-400 text-xs">
         Questions about this invoice? Call {invoice.fromPhone} or email {invoice.fromEmail}.

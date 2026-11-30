@@ -25,6 +25,7 @@ test('signed Twilio callbacks, consent and outbox dedup work without customer se
   try {
     const db = await import('../../src/lib/db');
     const sms = await import('../../src/lib/sms');
+    await db.updateSettings({ smsDataFlowsNewConversations: false });
     const route = await import('../../src/app/api/webhooks/twilio/[hook]/route');
     const phone = '+61400123456';
     const form = { AccountSid: process.env.TWILIO_ACCOUNT_SID, MessageSid: 'SM' + '2'.repeat(32), From: phone, To: process.env.TWILIO_SMS_FROM, Body: 'STOP' };
@@ -255,14 +256,16 @@ test('signed Twilio callbacks, consent and outbox dedup work without customer se
       await context.test('LARP messages populate every inbox folder and never reach Twilio', async () => {
         const { buildLarpBookings, buildLarpInvoices, seedLarpFeatureExamples } = await import('../../src/lib/larp');
         const { invoiceDaysOverdue } = await import('../../src/lib/invoice');
-        const examples = buildLarpBookings(10_000).slice(0, 4);
+        const examples = buildLarpBookings(10_000).slice(0, 8);
         const demoMessages = seedLarpFeatureExamples(examples);
-        assert.equal(demoMessages.length, 4);
+        assert.equal(demoMessages.length, 22);
         for (const example of examples) await db.insertRawBooking(example);
         for (const message of demoMessages) await db.insertSms(message);
         const conversations = await sms.listSmsConversations();
         assert.deepEqual(examples.slice(0, 3).map(example => conversations.find(row => row.phone === example.phone)?.group),
           ['active', 'inactive', 'cold']);
+        assert.equal(conversations.find(row => row.phone === examples[0].phone)?.provider, 'twilio');
+        assert.equal(conversations.find(row => row.phone === examples[4].phone)?.provider, 'dataflows');
         assert.ok(buildLarpInvoices(examples).some(invoice => invoiceDaysOverdue(invoice) >= 30));
         assert.ok((await db.checkStaleLeads()).some(job => job.id === examples[2].id));
         await db.updateSettings({ larpModeActive: true });
@@ -270,7 +273,7 @@ test('signed Twilio callbacks, consent and outbox dedup work without customer se
         const result = await sms.sendSms({ kind: 'manual', recordId: examples[0].id, text: 'Demo reply' }, 'Liam');
         assert.ok(result?.id.startsWith('LARP-'));
         assert.equal(submitted.length, sentBefore);
-        assert.equal(await db.deleteLarpSms(), 5);
+        assert.equal(await db.deleteLarpSms(), 23);
         assert.equal((await db.listSms(examples[0].phone)).length, 0);
       });
     } finally {

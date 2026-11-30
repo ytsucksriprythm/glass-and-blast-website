@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getInvoiceById, updateInvoice, deleteInvoice, logActivity } from '@/lib/db';
 import { getActiveContext, type ActiveContext } from '@/lib/auth';
-import type { Invoice } from '@/lib/invoice';
+import { parseCardPaymentUrl, type Invoice } from '@/lib/invoice';
 
 const actorLabel = (ctx: NonNullable<ActiveContext>) => ctx.role === 'admin' ? 'admin' : `guest:${ctx.guestId}`;
 
@@ -44,6 +44,13 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     'showFromAddress', 'billToName', 'billToLines', 'invoiceDate', 'serviceDate', 'dueDate', 'notes',
     'payAccountName', 'payBsb', 'payAccountNumber', 'bookingId', 'bookingIds', 'sentAt', 'paidAt'] as (keyof Invoice)[])
     .forEach(copy);
+  if (ctx.role === 'admin' && 'cardPaymentUrl' in b) {
+    const url = parseCardPaymentUrl(b.cardPaymentUrl);
+    if (b.cardPaymentUrl !== null && !url) {
+      return NextResponse.json({ error: 'Enter a valid HTTPS card payment link' }, { status: 400 });
+    }
+    updates.cardPaymentUrl = url;
+  }
   if (ctx.role === 'admin' && typeof b.reminderHold === 'boolean') updates.reminderHold = b.reminderHold;
 
   if ('cancellationMessage' in b || 'replacementInvoiceId' in b) {

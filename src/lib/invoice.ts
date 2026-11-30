@@ -80,6 +80,7 @@ export interface Invoice {
   payAccountName: string;
   payBsb: string;
   payAccountNumber: string;
+  cardPaymentUrl?: string | null;
 
   // Square Online Checkout (card payment link). `squarePaidAt` is a CLAIM from
   // Square's webhook only — same spirit as a customer's "I've paid" tap: it
@@ -224,6 +225,16 @@ export const GST_NOTE = 'No GST has been charged. Supplier is not registered for
 // editable at /admin/settings without a redeploy. This constant is only a
 // last-resort fallback for code paths that render before settings load.
 export const SQUARE_SURCHARGE_PERCENT_FALLBACK = Number(process.env.NEXT_PUBLIC_SQUARE_SURCHARGE_PERCENT || '1.9');
+
+export function parseCardPaymentUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.trim().toLowerCase().startsWith('https://')) return null;
+  try {
+    const url = new URL(value.trim());
+    return url.username || url.password ? null : url.href;
+  } catch {
+    return null;
+  }
+}
 
 // Invoice total plus the card surcharge, rounded to cents.
 export function cardTotal(total: number, surchargePercent: number = SQUARE_SURCHARGE_PERCENT_FALLBACK): number {
