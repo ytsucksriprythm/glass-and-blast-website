@@ -24,10 +24,16 @@ test('DataFlows outbox pins routes, reconciles delivery, and shares consent and 
   });
   const sends: string[] = [];
   context.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === 'https://sms.dataflows.com.au/api/http/sms/test-2') {
+      return Response.json({ status: 'success', data: { uid: 'test-2', customer_status: 'Delivered' } });
+    }
     assert.equal(url, 'https://sms.dataflows.com.au/api/http/sms/send');
     const data = JSON.parse(String(init.body));
     assert.equal(data.sender_id, '61491570002');
     sends.push(data.recipient);
+    if (sends.length === 1) {
+      return Response.json({ status: 'success', data: { campaign_id: 'welcome-test', status: 'queued' } });
+    }
     return Response.json({ status: 'success', data: { uid: 'test-' + sends.length } });
   });
   try {
@@ -40,10 +46,13 @@ test('DataFlows outbox pins routes, reconciles delivery, and shares consent and 
     assert.equal((await smsMigrationReport()).legacyTwilio, 1);
     await db.updateSettings({ smsDataFlowsNewConversations: true });
     const target = { kind: 'manual' as const, recordId: 'phone:' + fresh, text: 'Hello', requestId: 'fixture' };
-    await Promise.all([sms.sendSms(target, 'test'), sms.sendSms(target, 'test')]);
-    assert.deepEqual(sends, ['61491570012']);
-    assert.equal(await sms.receiveDataFlowsStatus('test-1', 'delivered'), true);
+    const [message] = await Promise.all([sms.sendSms(target, 'test'), sms.sendSms(target, 'test')]);
     assert.deepEqual(sends, ['61491570012', '61491570012']);
+    const welcome = (await db.listSms(fresh)).find(row => row.kind === 'welcome');
+    assert.equal(welcome?.sid, 'DF-CAMPAIGN:welcome-test');
+    assert.equal(welcome?.status, 'accepted');
+    await sms.runSmsCron();
+    assert.equal((await db.getSms(message!.id))?.status, 'delivered');
     await db.updateSettings({ smsDataFlowsNewConversations: false });
     await sms.sendSms({ ...target, requestId: 'second' }, 'test');
     assert.equal(sends.length, 3);

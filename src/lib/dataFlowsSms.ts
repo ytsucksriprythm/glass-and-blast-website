@@ -48,7 +48,20 @@ export async function sendDataFlowsSms(to: string, from: string, body: string) {
     recipient: to.slice(1), sender_id: from.slice(1), message: body, type: smsEstimate(body).unicode ? 'unicode' : 'plain',
   });
   const uid = result.uid ?? result.data?.uid ?? result.message_uid ?? result.data?.message_uid;
-  // A success with an unrecognised identifier is ambiguous. Never resend it automatically.
-  if (typeof uid !== 'string' || !/^[\w.-]{1,128}$/.test(uid)) throw new Error('DataFlows did not return a recognised message UID');
-  return { sid: 'DF-' + uid, status: 'accepted' };
+  if (typeof uid === 'string' && /^[\w.-]{1,128}$/.test(uid)) return { sid: 'DF-' + uid, status: 'accepted' };
+  // A single-recipient send acknowledges the campaign before a message UID exists.
+  const campaignId = result.data?.campaign_id;
+  if (typeof campaignId === 'string' && /^[\w.-]{1,128}$/.test(campaignId)) {
+    return { sid: 'DF-CAMPAIGN:' + campaignId, status: 'accepted' };
+  }
+  throw new Error('DataFlows did not return a recognised send identifier');
+}
+
+export async function getDataFlowsDelivery(sid: string) {
+  if (!/^DF-[\w.-]{1,128}$/.test(sid)) return null;
+  const result = await request('sms/' + encodeURIComponent(sid.slice(3)));
+  if (result.data?.uid !== sid.slice(3)) return null;
+  const status = String(result.data?.customer_status ?? '').toLowerCase();
+  if (status === 'sent' || status === 'delivered' || status === 'failed') return status;
+  return null;
 }

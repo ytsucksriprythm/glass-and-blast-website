@@ -4474,7 +4474,7 @@ export async function listSmsWork(kind: 'pending' | 'invoice' | 'accepted'): Pro
   if (!sql) return readSmsFile().messages.filter(row => kind === 'pending'
     ? row.status === 'pending' || (row.status === 'retry' && (row.retryAt ?? '') <= now)
     : kind === 'invoice' ? row.kind === 'invoice' && ['sent', 'delivered'].includes(row.status)
-    : !!row.sid && ['queued', 'accepted', 'sending', 'sent'].includes(row.status)).slice(0, 100);
+    : !!row.sid && !row.sid.startsWith('DF-CAMPAIGN:') && ['queued', 'accepted', 'sending', 'sent'].includes(row.status)).slice(0, 100);
   await ensureSchema();
   const rows = kind === 'pending'
     ? await sql`SELECT data FROM sms_messages WHERE data->>'status' = 'pending'
@@ -4482,7 +4482,7 @@ export async function listSmsWork(kind: 'pending' | 'invoice' | 'accepted'): Pro
     : kind === 'invoice'
       ? await sql`SELECT DISTINCT ON (data->>'recordId') data FROM sms_messages WHERE data->>'kind' = 'invoice'
           AND data->>'status' IN ('sent','delivered') ORDER BY data->>'recordId', created_at DESC`
-      : await sql`SELECT data FROM sms_messages WHERE data->>'sid' IS NOT NULL
+      : await sql`SELECT data FROM sms_messages WHERE data->>'sid' IS NOT NULL AND data->>'sid' NOT LIKE 'DF-CAMPAIGN:%'
           AND data->>'status' IN ('queued','accepted','sending','sent') ORDER BY (data->>'updatedAt') ASC LIMIT 100`;
   return rows.map(row => row.data as SmsMessage);
 }

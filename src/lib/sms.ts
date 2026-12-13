@@ -11,7 +11,7 @@ import {
 import { COLD_ACTIVITY_MS, smsMessageTime, australianMobile, BOOKING_SMS_REMINDERS, smsPhone, smsReadReceipts, type BookingSmsReminderHours, type SmsConversation, type SmsKind, type SmsMessage } from './smsTypes';
 import type { StaffProfile } from './staff';
 import { sydneyDay } from './callingTypes';
-import { dataFlowsCutoverReady, dataFlowsSender, sendDataFlowsSms, smsEstimate } from './dataFlowsSms';
+import { dataFlowsCutoverReady, dataFlowsSender, getDataFlowsDelivery, sendDataFlowsSms, smsEstimate } from './dataFlowsSms';
 import { claimSmsRoute, getSmsBySid } from './db';
 import type { SmsProvider } from './smsTypes';
 
@@ -216,7 +216,9 @@ export async function dispatchSms(id: string) {
       await changeSms(existing, { status: 'pending', error: undefined });
     }
     const welcome = await dispatchSms(welcomeId);
-    if (welcome?.status !== 'delivered') {
+    const noticeAccepted = provider === 'dataflows' && welcome?.sid &&
+      ['accepted', 'sent'].includes(welcome.status);
+    if (welcome?.status !== 'delivered' && !noticeAccepted) {
       if (welcome && ['failed', 'undelivered', 'canceled'].includes(welcome.status)) {
         await changeSms(row, { status: 'failed', error: 'The first SMS notice could not be sent. ' + (welcome.error ?? '') });
       }
@@ -458,9 +460,14 @@ export async function runSmsCron() {
     }
   };
   await bounded(work.slice(0, 8), item => dispatchSms(item.id));
-  const poll = (await listSmsWork('accepted')).filter(item => (item.provider ?? 'twilio') === 'twilio');
+  const poll = await listSmsWork('accepted');
   await bounded(poll.slice(0, 8), async item => {
     try {
+      if (item.provider === 'dataflows') {
+        const status = await getDataFlowsDelivery(item.sid!);
+        if (status) await receiveDataFlowsStatus(item.sid!.slice(3), status);
+        return;
+      }
       const message = await client().messages(item.sid!).fetch();
       await updateResult(item.id, message.sid, message.status, message.errorCode ? 'Twilio ' + message.errorCode : undefined);
       if (item.kind === 'welcome' && terminal.has(message.status)) await releaseMessagesAfterWelcome(item.phone);
