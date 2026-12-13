@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getQuoteById, updateQuote, deleteQuote, logActivity, getSettings } from '@/lib/db';
+import { getQuoteById, updateQuote, deleteQuote, logActivity, getSettings, setQuoteActive } from '@/lib/db';
 import { isAdminAuthenticated } from '@/lib/auth';
 import { type Quote, resolvePackageFields, packagePercentsFromSettings } from '@/lib/quote';
 
@@ -20,7 +20,18 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   const existing = await getQuoteById(id);
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
-  const b = await req.json();
+  const b = await req.json().catch(() => null);
+  if (!b || typeof b !== 'object' || Array.isArray(b)) {
+    return NextResponse.json({ error: 'Invalid quote update' }, { status: 400 });
+  }
+  if ('active' in b) {
+    if (typeof b.active !== 'boolean' || Object.keys(b).length !== 1) {
+      return NextResponse.json({ error: 'Send an active checkbox value on its own' }, { status: 400 });
+    }
+    const booking = await setQuoteActive(existing, b.active);
+    if (!booking) return NextResponse.json({ error: 'Quote or job not found' }, { status: 404 });
+    return NextResponse.json(booking);
+  }
   // Whitelist editable fields — identity/number/seq/token/bookingId are never client-writable.
   const updates: Partial<Quote> = {};
   const copy = <K extends keyof Quote>(k: K) => { if (k in b) (updates as any)[k] = b[k]; };

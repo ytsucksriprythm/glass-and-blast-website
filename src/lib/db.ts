@@ -15,7 +15,7 @@ import {
 } from './invoice';
 import { type AppSettings, DEFAULT_SETTINGS } from './settings';
 import { type VaultItem } from './vault';
-import { type Quote, type QuoteInput, type QuoteStatus, type QuoteOtherLine, type PackagePricesCents, type PackageKey, QUOTE_PREFIX, QUOTE_START_SEQ, isPackageKey, isPackageQuote, packageTotal, PACKAGE_INFO } from './quote';
+import { type Quote, type QuoteInput, type QuoteStatus, type QuoteOtherLine, type PackagePricesCents, type PackageKey, QUOTE_PREFIX, QUOTE_START_SEQ, isPackageKey, isPackageQuote, packageTotal, PACKAGE_INFO, activeQuoteIdsForBooking, summarizeActiveQuotes } from './quote';
 import { type PaymentDueTerms, DEFAULT_PAYMENT_DUE_TERMS, isPaymentDueTerms } from './invoice';
 import { type ActivityEntry, type InvoiceViewSession } from './activity';
 import { discountFor } from './recurring';
@@ -62,6 +62,8 @@ export interface Booking {
   notes: string;
   status: BookingStatus;
   quoteAmount?: number | null;
+  activeQuoteIds?: string[] | null;
+  quotedServices?: string[] | null;
   adminNotes?: string;
   paid: boolean;
   source: BookingSource;
@@ -305,6 +307,8 @@ function rowToBooking(r: any): Booking {
     notes: r.notes ?? '',
     status: r.status,
     quoteAmount: r.quote_amount === null || r.quote_amount === undefined ? null : Number(r.quote_amount),
+    activeQuoteIds: r.active_quote_ids == null ? null : parseStringArray(r.active_quote_ids),
+    quotedServices: r.quoted_services == null ? null : parseStringArray(r.quoted_services),
     adminNotes: r.admin_notes ?? '',
     paid: r.paid === true || r.paid === 1,
     source: r.source ?? 'website',
@@ -373,6 +377,7 @@ export async function ensureSchema(): Promise<void> {
       `;
       // Backfill columns on pre-existing tables
       await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS quote_amount NUMERIC`;
+      await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS active_quote_ids TEXT, ADD COLUMN IF NOT EXISTS quoted_services TEXT`;
       await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS admin_notes TEXT DEFAULT ''`;
       await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS paid BOOLEAN NOT NULL DEFAULT false`;
       await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'website'`;
@@ -1200,6 +1205,11 @@ export async function rescheduleBookingIfAvailable(
 }
 
 export async function updateBooking(id: string, rawUpdates: Partial<Booking>): Promise<Booking | null> {
+  if ('activeQuoteIds' in rawUpdates || 'quotedServices' in rawUpdates) {
+    rawUpdates = { ...rawUpdates };
+    delete rawUpdates.activeQuoteIds;
+    delete rawUpdates.quotedServices;
+  }
   if ('createdBy' in rawUpdates || 'callState' in rawUpdates || 'quoteStaff' in rawUpdates || 'callingManaged' in rawUpdates) {
     const safe = { ...rawUpdates } as Partial<StoredCallBooking>;
     delete safe.createdBy;
@@ -1225,7 +1235,7 @@ export async function updateBooking(id: string, rawUpdates: Partial<Booking>): P
         address = ${m.address ?? ''},
         suburb = ${m.suburb ?? ''},
         status = ${m.status},
-        quote_amount = ${m.quoteAmount ?? null},
+        quote_amount = CASE WHEN active_quote_ids IS NULL THEN ${m.quoteAmount ?? null} ELSE quote_amount END,
         admin_notes = ${m.adminNotes ?? ''},
         paid = ${m.paid ?? false},
         notes = ${m.notes ?? ''},
@@ -1268,6 +1278,10 @@ export async function updateBooking(id: string, rawUpdates: Partial<Booking>): P
   const idx = rows.findIndex(b => b.id === id);
   if (idx === -1) return null;
   const prior = rows[idx];
+  if (prior.activeQuoteIds != null && 'quoteAmount' in rawUpdates) {
+    rawUpdates = { ...rawUpdates };
+    delete rawUpdates.quoteAmount;
+  }
   const updates = withAutoMoveReset(withAssignedAt(rows[idx], withPaidAt(rows[idx], withCompletedAt(rows[idx], withContactedAt(rows[idx], withQuotedAt(rows[idx], rawUpdates))))));
   rows[idx] = { ...rows[idx], ...updates, updatedAt: new Date().toISOString() };
   writeFile(rows);
@@ -3160,8 +3174,12 @@ export async function getQuotes(): Promise<Quote[]> {
 }
 
 export async function getQuotesForBooking(bookingId: string): Promise<Quote[]> {
-  const all = await getQuotes();
-  return all.filter(q => q.bookingId === bookingId);
+  if (sql) {
+    await ensureSchema();
+    const rows = await sql`SELECT * FROM quotes WHERE booking_id = ${bookingId} ORDER BY seq DESC`;
+    return rows.map(rowToQuote);
+  }
+  return readQuotes().filter(q => q.bookingId === bookingId).sort((a, b) => b.seq - a.seq);
 }
 
 export async function getQuoteById(id: string): Promise<Quote | null> {
@@ -3184,15 +3202,54 @@ export async function getQuoteByToken(token: string): Promise<Quote | null> {
   return readQuotes().find(q => q.token === token) ?? null;
 }
 
-// The "drive the booking's existing quote fields" sync — the single source of
-// truth for booking.quoteAmount/status once a Quote exists. Best-effort, never
-// throws. Never downgrades a booking already past uncontacted/contacted/quote-booked.
-// Deliberately NOT called on delete — booking.quoteAmount is left as-is
-// (one-way sync, same house style as syncInvoicePaidToBookings above).
+export async function setQuoteActive(quote: Quote, active: boolean): Promise<Booking | null> {
+  return syncActiveQuoteSelection(quote.bookingId, { id: quote.id, active });
+}
+
+async function syncActiveQuoteSelection(bookingId: string, toggle?: { id: string; active: boolean }): Promise<Booking | null> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    // Use the row version so overlapping toggles or quote edits recompute from the latest selection.
+    const stored = sql
+      ? (await sql`SELECT *, xmin::text AS row_version FROM bookings WHERE id = ${bookingId}`)[0]
+      : null;
+    const localRows = sql ? [] : readFile();
+    const index = localRows.findIndex(job => job.id === bookingId);
+    const booking = stored ? rowToBooking(stored) : localRows[index];
+    if (!booking || booking.deletedAt) return null;
+    if (!toggle && booking.activeQuoteIds == null) return booking;
+    const quotes = sql ? await getQuotesForBooking(bookingId) : readQuotes().filter(q => q.bookingId === bookingId);
+    if (toggle && !quotes.some(quote => quote.id === toggle.id)) return null;
+    const selected = new Set(activeQuoteIdsForBooking(booking, quotes));
+    if (toggle?.active) selected.add(toggle.id);
+    else if (toggle) selected.delete(toggle.id);
+    const activeQuotes = quotes.filter(quote => selected.has(quote.id));
+    const activeQuoteIds = activeQuotes.map(quote => quote.id).sort();
+    const summary = summarizeActiveQuotes(activeQuotes);
+    if (!sql) {
+      localRows[index] = { ...booking, ...summary, activeQuoteIds, updatedAt: new Date().toISOString() };
+      writeFile(localRows);
+      return localCallingRecord(localRows[index]).booking;
+    }
+    const [updated] = await sql`
+      UPDATE bookings SET active_quote_ids = ${JSON.stringify(activeQuoteIds)},
+        quote_amount = ${summary.quoteAmount}, quoted_services = ${JSON.stringify(summary.quotedServices)}, updated_at = now()
+      WHERE id = ${bookingId} AND xmin::text = ${stored?.row_version}
+      RETURNING *
+    `;
+    if (updated) return rowToBooking(updated);
+  }
+  throw new Error('Job changed while saving active quotes. Retry the change.');
+}
+
+// Keep legacy job prices in sync until staff explicitly choose the active quotes.
 async function syncQuoteAmountToBooking(quote: Quote): Promise<void> {
+  const b = await getBookingById(quote.bookingId);
+  if (!b) return;
+  if (b.activeQuoteIds != null) {
+    await syncActiveQuoteSelection(quote.bookingId);
+    return;
+  }
   try {
-    const b = await getBookingById(quote.bookingId);
-    if (!b) return;
     const updates: Partial<Booking> = { quoteAmount: quote.amount };
     if (b.status === 'uncontacted' || b.status === 'contacted' || b.status === 'quote-booked') updates.status = 'quoted';
     await updateBooking(quote.bookingId, updates);
@@ -3333,7 +3390,10 @@ export async function updateQuote(id: string, rawUpdates: Partial<Quote>): Promi
     `;
     const arr = rows as any[];
     const updated = arr.length ? rowToQuote(arr[0]) : null;
-    if (updated && updated.amount !== cur.amount) await syncQuoteAmountToBooking(updated);
+    if (updated) {
+      if (updated.amount !== cur.amount) await syncQuoteAmountToBooking(updated);
+      else await syncActiveQuoteSelection(updated.bookingId);
+    }
     if (updated?.status === "sent" && cur.status !== "sent") await documentSmsTransition("quote", updated.id);
     return updated;
   }
@@ -3351,6 +3411,7 @@ export async function updateQuote(id: string, rawUpdates: Partial<Quote>): Promi
   rows[idx] = m;
   writeQuotes(rows);
   if (m.amount !== cur.amount) await syncQuoteAmountToBooking(m);
+  else await syncActiveQuoteSelection(m.bookingId);
   if (m.status === "sent" && cur.status !== "sent") await documentSmsTransition("quote", m.id);
   return rows[idx];
 }
@@ -3406,13 +3467,16 @@ async function syncAcceptedQuoteToBooking(quote: Quote): Promise<void> {
 export async function deleteQuote(id: string): Promise<boolean> {
   if (sql) {
     await ensureSchema();
-    const rows = await sql`DELETE FROM quotes WHERE id = ${id} RETURNING id`;
+    const rows = await sql`DELETE FROM quotes WHERE id = ${id} RETURNING booking_id`;
+    if (rows[0]) await syncActiveQuoteSelection(rows[0].booking_id);
     return (rows as any[]).length > 0;
   }
   const rows = readQuotes();
+  const deleted = rows.find(q => q.id === id);
+  if (!deleted) return false;
   const filtered = rows.filter(q => q.id !== id);
-  if (filtered.length === rows.length) return false;
   writeQuotes(filtered);
+  await syncActiveQuoteSelection(deleted.bookingId);
   return true;
 }
 

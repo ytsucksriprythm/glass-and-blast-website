@@ -15,6 +15,7 @@ import { AddressLink } from '@/components/AddressLink';
 import ScheduleBookingSheet from '@/components/admin/ScheduleBookingSheet';
 import QuoteOutreachPanel from '@/components/admin/QuoteOutreachPanel';
 import { QUOTE_SLOT_MS, type QuoteWindow } from '@/lib/quoteOutreachTypes';
+import { jobServiceText } from '@/lib/quote';
 
 type View = 'agenda' | 'day' | 'week' | 'month';
 
@@ -429,7 +430,7 @@ function DayView({ day, items, windows, onOpen, onAdd }: {
               <div className="text-sky-300 text-sm font-semibold w-20 flex-shrink-0 inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5" /> {b.scheduledAt ? timeLabel(b.scheduledAt) : ''}</div>
               <div className="min-w-0 flex-1">
                 <div className="text-white text-sm font-medium truncate">{b.name}</div>
-                <div className="text-slate-500 text-xs truncate">{serviceText(b.service)}{(b.address || b.suburb) ? ` · ${[b.address, b.suburb].filter(Boolean).join(', ')}` : ''}</div>
+                <div className="text-slate-500 text-xs truncate">{jobServiceText(b, serviceText(b.service))}{(b.address || b.suburb) ? ` · ${[b.address, b.suburb].filter(Boolean).join(', ')}` : ''}</div>
               </div>
               <span className={`text-[10px] px-2 py-0.5 rounded font-semibold badge-${b.status}`}>{STATUS_LABEL[b.status]}</span>
             </button>

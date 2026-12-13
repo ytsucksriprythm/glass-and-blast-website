@@ -23,6 +23,7 @@ import {
 import Image from 'next/image';
 import Link from 'next/link';
 import CreatedBy from '@/components/admin/CreatedBy';
+import { jobServiceText } from '@/lib/quote';
 import { isInvoiceOverdue } from '@/lib/invoice';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { formatDuration } from '@/lib/analytics';
@@ -437,7 +438,7 @@ function BookingCard({ b, actions }: { b: Booking; actions: BookingRowActions })
     <article className={'glass rounded-2xl border p-4 ' + (flagHighlightClass(b) || 'border-white/10')}>
       <button type="button" onClick={() => onOpen(b.id)} className="block w-full min-h-11 text-left">
         <span className="block text-base font-semibold text-white">{b.name}</span>
-        <span className="block text-sm text-slate-300">{[b.suburb, serviceText(b.service)].filter(Boolean).join(' · ')}</span>
+        <span className="block text-sm text-slate-300">{[b.suburb, jobServiceText(b, serviceText(b.service))].filter(Boolean).join(' · ')}</span>
         <span className="block text-sm text-slate-300">{b.scheduledAt ? scheduledLabel(b.scheduledAt) : new Date(b.createdAt).toLocaleDateString('en-AU')}</span>
       </button>
       <CreatedBy name={b.createdBy} />
@@ -487,7 +488,7 @@ function BookingRow({ b, actions }: { b: Booking; actions: BookingRowActions }) 
       </div>
       {/* Service */}
       <div>
-        <div className="text-slate-300 text-sm">{serviceText(b.service)}</div>
+        <div className="text-slate-300 text-sm">{jobServiceText(b, serviceText(b.service))}</div>
         {b.propertyType === 'commercial' && <div className="text-slate-600 text-xs">Commercial</div>}
       </div>
       {/* Date added — the chronological order the list defaults to */}
@@ -604,7 +605,7 @@ function ColdLeadsSection({ bookings, open, onToggle, onOpen, onRevive }: {
                   )}
                 </div>
                 <div className="text-slate-500 text-xs truncate">
-                  {serviceText(b.service)}
+                  {jobServiceText(b, serviceText(b.service))}
                   {b.autoMoved && b.autoMovedAt ? ` · Auto-moved ${new Date(b.autoMovedAt).toLocaleDateString('en-AU')}` : ''}
                 </div>
               </button>
@@ -861,7 +862,7 @@ function SelectModeList({ items, selected, onToggleSel, onToggleGroupSel, onReor
                     {on ? <CheckSquare className="w-5 h-5 text-sky-400 flex-shrink-0" /> : <Square className="w-5 h-5 text-slate-500 flex-shrink-0" />}
                     <div className="min-w-0 flex-1">
                       <div className="text-white text-sm font-medium truncate">{item.booking.name}</div>
-                      <div className="text-slate-500 text-xs truncate">{serviceText(item.booking.service)} · {STATUS_CONFIG[item.booking.status]?.label ?? item.booking.status}{typeof item.booking.quoteAmount === 'number' && item.booking.quoteAmount > 0 ? ` · ${money(item.booking.quoteAmount)}` : ''}</div>
+                      <div className="text-slate-500 text-xs truncate">{jobServiceText(item.booking, serviceText(item.booking.service))} · {STATUS_CONFIG[item.booking.status]?.label ?? item.booking.status}{typeof item.booking.quoteAmount === 'number' && item.booking.quoteAmount > 0 ? ` · ${money(item.booking.quoteAmount)}` : ''}</div>
                     </div>
                   </button>
                 )}
@@ -2348,7 +2349,7 @@ function StaleMovedModal({ bookings, onOk, onUndo }: {
         {items.map(b => (
           <div key={b.id} className="glass rounded-xl border border-white/8 p-3">
             <div className="text-white text-sm font-medium"><CustomerName name={b.name} bookingId={b.id} recurringId={b.recurringId} /></div>
-            <div className="text-slate-500 text-xs mb-2">{serviceText(b.service)}{b.suburb ? ` · ${b.suburb}` : ''}</div>
+            <div className="text-slate-500 text-xs mb-2">{jobServiceText(b, serviceText(b.service))}{b.suburb ? ` · ${b.suburb}` : ''}</div>
             <div className="flex gap-2">
               <button onClick={() => onOk(b.id)} className="flex-1 px-3 py-1.5 rounded-lg glass border border-white/10 text-slate-300 text-xs font-semibold cursor-pointer">OK</button>
               <button onClick={() => onUndo(b)} className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-400/30 bg-sky-400/10 text-sky-300 text-xs font-semibold cursor-pointer">
@@ -2455,7 +2456,7 @@ function ManageModal({ booking, onClose, onSave }: {
       <div className="rounded-xl bg-white/5 border border-white/8 p-4 mb-5 text-sm space-y-1">
         <div className="text-white font-semibold">{booking.name} {booking.source === 'manual' && <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-400/15 text-violet-300">Added</span>}{booking.source === 'facebook-lead-ad' && <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-400/15 text-sky-300 inline-flex items-center gap-1"><Facebook className="w-2.5 h-2.5" />FB Lead</span>}</div>
         <div className="text-slate-400">{booking.phone}{booking.email ? ` · ${booking.email}` : ''}</div>
-        <div className="text-slate-400">{serviceText(booking.service)} · <span className="capitalize">{booking.propertyType}</span></div>
+        <div className="text-slate-400">{jobServiceText(booking, serviceText(booking.service))} · <span className="capitalize">{booking.propertyType}</span></div>
         {(booking.address || booking.suburb) && <div className="text-slate-500"><AddressLink address={[booking.address, booking.suburb].filter(Boolean).join(', ')} className="text-slate-500" /></div>}
         {(booking.preferredDate || booking.preferredTime) && <div className="text-slate-500">{booking.preferredDate} {booking.preferredTime}</div>}
         {booking.status === 'completed' && booking.completedAt && <div className="text-emerald-400 text-xs">Completed {new Date(booking.completedAt).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' })}</div>}
@@ -2482,7 +2483,7 @@ function ManageModal({ booking, onClose, onSave }: {
           <Field label="Quote amount (AUD)">
             <div className="relative">
               <span className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500">$</span>
-              <input className="form-input pl-8" inputMode="decimal" placeholder="e.g. 250" value={quote} onChange={e => setQuote(e.target.value)} autoFocus={status === 'quoted'} />
+              <input className="form-input pl-8" inputMode="decimal" placeholder="e.g. 250" value={quote} disabled={booking.activeQuoteIds != null} onChange={e => setQuote(e.target.value)} autoFocus={status === 'quoted'} />
             </div>
           </Field>
         )}

@@ -1,5 +1,5 @@
 import type { Booking } from './db';
-import type { Quote } from './quote';
+import { jobServiceText, type Quote } from './quote';
 import { paymentDueTermsDays } from './invoice';
 import type { InvoicePrefill } from '@/components/InvoiceEditor';
 
@@ -19,11 +19,11 @@ const serviceText = (s: string) =>
 // invoice, instead of falling back to the generic default.
 export function bookingToInvoicePrefill(b: Booking, quotes: Quote[]): InvoicePrefill {
   const address = [b.address, b.suburb].filter(Boolean).join(', ');
-  const latestQuote = quotes[0]; // getQuotesForBooking returns newest-first (by seq)
+  const latestQuote = b.activeQuoteIds == null ? quotes[0] : quotes.find(quote => b.activeQuoteIds?.includes(quote.id));
   return {
     billToName: b.name,
     billToLines: address,
-    itemDescription: serviceText(b.service),
+    itemDescription: jobServiceText(b, serviceText(b.service)),
     itemServiceAddress: address,
     amount: typeof b.quoteAmount === 'number' ? b.quoteAmount : null,
     serviceDate: /^\d{4}-\d{2}-\d{2}$/.test(b.preferredDate) ? b.preferredDate : '',

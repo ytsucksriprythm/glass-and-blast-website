@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import type { Booking, BookingStatus, BookingPhoto, PhotoType } from '@/lib/db';
 import type { Invoice } from '@/lib/invoice';
-import { type Quote, money as quoteMoney } from '@/lib/quote';
+import { type Quote, money as quoteMoney, activeQuoteIdsForBooking, jobServiceText, saveQuoteActive } from '@/lib/quote';
 import { quoteShareMessage, quoteShareClipboardText } from '@/lib/quoteShare';
 import { AddressLink } from '@/components/AddressLink';
 import { FlagButton, FlagModal } from '@/components/admin/JobFlag';
@@ -246,6 +246,7 @@ export default function BookingView() {
 
   // Quotes — generating one also drives this booking's quoteAmount/status (see syncQuoteAmountToBooking in db.ts)
   const [quotes, setQuotes] = useState<Quote[]>([]);
+  const [savingActiveQuote, setSavingActiveQuote] = useState(false);
 
   const [showPhotos, setShowPhotos] = useState(false);
   const [showSchedule, setShowSchedule] = useState(false);
@@ -323,6 +324,18 @@ export default function BookingView() {
   const onQuoteSaved = (q: Quote) => {
     setQuotes(prev => prev.some(x => x.id === q.id) ? prev.map(x => x.id === q.id ? q : x) : [q, ...prev]);
     refreshBooking();
+  };
+  const changeActiveQuote = async (quoteId: string, active: boolean) => {
+    setSavingActiveQuote(true);
+    try {
+      const booking = await saveQuoteActive<Booking>(quoteId, active);
+      setB(booking);
+      setForm(toForm(booking));
+    } catch {
+      toast.error('Could not save active quote. Try again.');
+    } finally {
+      setSavingActiveQuote(false);
+    }
   };
   const shareQuote = async (q: Quote) => {
     const url = window.location.origin + '/quote/' + q.token;
@@ -733,7 +746,7 @@ export default function BookingView() {
               {b.phone && <Row icon={Phone} label="Phone"><a href={`tel:${b.phone}`} className="text-sky-400">{b.phone}</a></Row>}
               {b.email && <Row icon={Mail} label="Email"><a href={`mailto:${b.email}`} className="text-sky-400 break-all">{b.email}</a></Row>}
               {b.attributionSource && <Row icon={Compass} label="Found us via">{b.attributionSource}</Row>}
-              <Row icon={User} label="Service">{serviceText(b.service)}{b.propertyType === 'commercial' ? ' · Commercial' : ''}</Row>
+              <Row icon={User} label="Service">{jobServiceText(b, serviceText(b.service))}{b.propertyType === 'commercial' ? ' · Commercial' : ''}</Row>
               {(b.address || b.suburb) && <Row icon={MapPin} label="Address"><AddressLink address={[b.address, b.suburb].filter(Boolean).join(', ')} /></Row>}
               {(b.preferredDate || b.preferredTime) && <Row icon={CalendarDays} label="Preferred time">{[b.preferredDate, b.preferredTime].filter(Boolean).join(' ')}</Row>}
               <Row
@@ -822,9 +835,15 @@ export default function BookingView() {
                 <div className="text-slate-500 text-sm">No quotes yet. Generating one also updates this booking&apos;s quote amount and status.</div>
               ) : (
                 <div className="space-y-2">
+                  {b.activeQuoteIds != null && <p className="text-sm text-slate-300">Active quote total <strong className="text-white">{quoteMoney(b.quoteAmount ?? 0)}</strong></p>}
                   {quotes.map(q => (
                     <div key={q.id} className="rounded-lg border border-white/10 px-3 py-2">
                       <div className="flex flex-wrap items-center gap-2">
+                        <label className="flex min-h-11 items-center gap-2 text-xs text-slate-300">
+                          <input type="checkbox" aria-label={`Active quote ${q.number}`} checked={activeQuoteIdsForBooking(b, quotes).includes(q.id)}
+                            disabled={savingActiveQuote} onChange={event => void changeActiveQuote(q.id, event.target.checked)} />
+                          Active
+                        </label>
                         <button onClick={() => { setEditingQuote(q); setShowQuoteModal(true); }} className="min-w-0 flex-1 basis-24 text-left cursor-pointer">
                           <div className="text-white text-sm font-medium">{q.number} · {quoteMoney(q.amount)}</div>
                           <CreatedBy name={q.createdBy} />
@@ -978,7 +997,7 @@ export default function BookingView() {
                 <FieldLabel>Quote (AUD)</FieldLabel>
                 <div className="relative">
                   <span className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500">$</span>
-                  <input className="form-input pl-8" inputMode="decimal" placeholder="e.g. 250" value={form.quoteAmount} onChange={e => set('quoteAmount', e.target.value)} />
+                  <input className="form-input pl-8" inputMode="decimal" disabled={form.activeQuoteIds != null} placeholder="e.g. 250" value={form.quoteAmount} onChange={e => set('quoteAmount', e.target.value)} />
                 </div>
               </div>
               <div>

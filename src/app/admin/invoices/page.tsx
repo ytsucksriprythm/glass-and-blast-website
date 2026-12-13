@@ -13,7 +13,7 @@ import {
   Smartphone, Tablet, Monitor, MapPin, Clock, AlertTriangle, FileSignature, ExternalLink, Search, Trash2,
 } from 'lucide-react';
 import { type Invoice, type InvoiceStatus, type PaymentMethod, PAYMENT_METHOD_LABEL, invoiceDaysOverdue, money, longDate } from '@/lib/invoice';
-import { type Quote, type QuoteStatus, money as quoteMoney, longDate as quoteLongDate } from '@/lib/quote';
+import { type Quote, type QuoteStatus, money as quoteMoney, longDate as quoteLongDate, activeQuoteIdsForBooking, jobServiceText, saveQuoteActive } from '@/lib/quote';
 import { quoteShareMessage, quoteShareClipboardText } from '@/lib/quoteShare';
 import type { AppSettings } from '@/lib/settings';
 import type { Booking } from '@/lib/db';
@@ -239,6 +239,7 @@ export default function InvoicesQuotesPage() {
   const [pickerSearch, setPickerSearch] = useState('');
   const [modalFor, setModalFor] = useState<{ bookingId: string; booking: Booking | null; initial: Quote | null } | null>(null);
   const [deletingQuoteId, setDeletingQuoteId] = useState<string | null>(null);
+  const [savingActiveQuote, setSavingActiveQuote] = useState(false);
 
   const loadQuotes = async () => {
     try {
@@ -251,6 +252,17 @@ export default function InvoicesQuotesPage() {
   useEffect(() => { if (!isGuest) loadQuotes(); }, [isGuest]);
 
   const bookingFor = (id: string) => bookings.find(b => b.id === id) ?? null;
+  const changeActiveQuote = async (quoteId: string, active: boolean) => {
+    setSavingActiveQuote(true);
+    try {
+      const booking = await saveQuoteActive<Booking>(quoteId, active);
+      setBookings(current => current.map(item => item.id === booking.id ? booking : item));
+    } catch {
+      toast.error('Could not save active quote. Try again.');
+    } finally {
+      setSavingActiveQuote(false);
+    }
+  };
   const filteredBookings = bookings.filter(b => {
     const q = pickerSearch.trim().toLowerCase();
     if (!q) return true;
@@ -270,7 +282,7 @@ export default function InvoicesQuotesPage() {
     try {
       const res = await fetch(`/api/admin/quotes/${q.id}`, { method: 'DELETE' });
       if (!res.ok) throw new Error();
-      setQuotes(prev => prev.filter(x => x.id !== q.id));
+      await loadQuotes();
       toast.success('Quote deleted');
     } catch { toast.error('Delete failed'); }
     finally { setDeletingQuoteId(null); }
@@ -475,7 +487,7 @@ export default function InvoicesQuotesPage() {
                           </div>
                           <div className="text-slate-400 text-sm mt-0.5 truncate">{q.billToName || b?.name || 'No recipient'}</div>
                           <div className="text-slate-500 text-xs mt-0.5">
-                            {quoteLongDate(q.quoteDate)}{b ? ` · ${serviceTextForBooking(b.service)}` : ''}
+                            {quoteLongDate(q.quoteDate)}{b ? ` · ${jobServiceText(b, serviceTextForBooking(b.service))}` : ''}
                           </div>
                         </div>
                         <div className="text-right flex-shrink-0">
@@ -483,7 +495,12 @@ export default function InvoicesQuotesPage() {
                         </div>
                       </div>
 
-                      <div className="mt-3 pt-3 border-t border-white/5 flex items-center gap-2" onClick={e => e.stopPropagation()}>
+                      <div className="mt-3 pt-3 border-t border-white/5 flex flex-wrap items-center gap-2" onClick={e => e.stopPropagation()}>
+                        {b && <label className="flex min-h-11 shrink-0 items-center gap-2 text-xs text-slate-300">
+                          <input type="checkbox" aria-label={`Active quote ${q.number}`} checked={activeQuoteIdsForBooking(b, quotes.filter(item => item.bookingId === b.id)).includes(q.id)}
+                            disabled={savingActiveQuote} onChange={event => void changeActiveQuote(q.id, event.target.checked)} />
+                          Active
+                        </label>}
                         {b && (
                           <Link href={`/admin/bookings/${b.id}?from=${encodeURIComponent('/admin/invoices?tab=quotes')}`} className={`${iconBtn} border-white/10 text-slate-300 hover:text-white`}>
                             View job
@@ -548,7 +565,7 @@ export default function InvoicesQuotesPage() {
           booking={modalFor.booking}
           initial={modalFor.initial}
           onClose={() => setModalFor(null)}
-          onSaved={q => setQuotes(prev => prev.some(x => x.id === q.id) ? prev.map(x => x.id === q.id ? q : x) : [q, ...prev])}
+          onSaved={() => void loadQuotes()}
         />
       )}
     </div>

@@ -80,6 +80,54 @@ export function serviceLabel(key: string): string {
     ?? key;
 }
 
+export function activeQuoteIdsForBooking(
+  booking: { activeQuoteIds?: string[] | null; quoteAmount?: number | null },
+  quotes: Quote[],
+): string[] {
+  if (booking.activeQuoteIds != null) return booking.activeQuoteIds;
+  // Existing jobs used one quote total. Select its matching document without rewriting the price.
+  if (booking.quoteAmount == null) return [];
+  const matches = quotes.filter(quote => quote.amount === booking.quoteAmount)
+    .sort((a, b) => Number(!!b.acceptedAt) - Number(!!a.acceptedAt) || b.seq - a.seq);
+  return matches.length ? [matches[0].id] : [];
+}
+
+export function summarizeActiveQuotes(quotes: Quote[]) {
+  const services = new Set<string>();
+  let cents = 0;
+  for (const quote of quotes) {
+    cents += Math.round(quote.amount * 100);
+    if (isPackageQuote(quote)) {
+      const pkg = quote.selectedPackage ?? 'complete';
+      for (const inclusion of PACKAGE_INCLUSIONS) {
+        if (inclusion.in.includes(pkg)) services.add(inclusion.label);
+      }
+    } else {
+      for (const key of sortServiceKeys([...quote.services, ...quote.extras])) {
+        services.add(serviceLabel(key).replace(' (add-on, requires Outside)', ''));
+      }
+    }
+    for (const line of quote.otherLines ?? []) {
+      if (line.amount >= 0 && line.description.trim()) services.add(line.description.trim());
+    }
+  }
+  return { quoteAmount: cents / 100, quotedServices: [...services] };
+}
+
+export function jobServiceText(booking: { quotedServices?: string[] | null }, fallback: string) {
+  return booking.quotedServices == null ? fallback : booking.quotedServices.join(' + ') || 'No active services';
+}
+
+export async function saveQuoteActive<T>(id: string, active: boolean): Promise<T> {
+  const response = await fetch(`/api/admin/quotes/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ active }),
+  });
+  if (!response.ok) throw new Error('Could not save active quote');
+  return response.json();
+}
+
 // Payment terms aren't free text: we don't take card, so it's always cash on
 // completion or bank transfer against the invoice — the only thing that
 // varies is how long they have to pay that invoice. See PAYMENT_DUE_TERMS_OPTIONS
