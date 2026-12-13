@@ -1,5 +1,6 @@
 'use client';
 
+import { BookingReadError, readCalendar } from '@/lib/bookingReads';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { STAFF_PROFILES } from '@/lib/staff';
@@ -97,20 +98,36 @@ export default function CalendarPage() {
   const { start, end } = useMemo(() => rangeFor(view, anchor), [view, anchor]);
 
   const [calendarError, setCalendarError] = useState(false);
-  const load = useCallback(async () => {
+  const [calendarStale, setCalendarStale] = useState(false);
+  const [reload, setReload] = useState(0);
+  const load = () => setReload(value => value + 1);
+
+  useEffect(() => {
+    if (!initialized) return;
+    const controller = new AbortController();
     setLoading(true);
     setCalendarError(false);
-    try {
-      const res = await fetch(`/api/admin/calendar?start=${encodeURIComponent(start.toISOString())}&end=${encodeURIComponent(end.toISOString())}`);
-      if (res.status === 401) { router.push('/admin'); return; }
-      if (!res.ok) throw new Error();
-      const data = await res.json();
-      setBookings(Array.isArray(data?.bookings) ? data.bookings : []);
-    } catch { setCalendarError(true); }
-    finally { setLoading(false); }
-  }, [start, end, router]);
+    void readCalendar(start.toISOString(), end.toISOString(), profile, controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      setBookings(result.data.bookings);
+      setCalendarStale(result.stale);
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      if (error instanceof BookingReadError && [401, 403].includes(error.status)) router.replace('/admin');
+      setCalendarError(true);
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [start, end, profile, router, initialized, reload]);
 
-  useEffect(() => { if (initialized) void load(); }, [initialized, load]);
+  useEffect(() => {
+    const refresh = () => { if (!document.hidden) setReload(value => value + 1); };
+    window.addEventListener('online', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('online', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
 
   const agendaHasItems = bookings.some(b => b.scheduledAt && !["cancelled", "cold"].includes(b.status));
   const byDay = useCallback(
@@ -188,6 +205,7 @@ export default function CalendarPage() {
           </div>
         </div>
 
+        {calendarStale && !calendarError && !loading && <p role="status" className="text-sm text-amber-200">Showing the last loaded calendar. <button type="button" onClick={load} className="min-h-11 underline">Retry</button></p>}
         {calendarError && <p role="alert" className="mb-4 text-red-300">Could not load the calendar. <button type="button" onClick={() => void load()} className="min-h-11 underline">Retry</button></p>}
         {loading && <div className="text-slate-500 text-sm text-center py-10">Loading…</div>}
 

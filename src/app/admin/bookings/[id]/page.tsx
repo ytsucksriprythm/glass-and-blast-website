@@ -12,6 +12,7 @@ import { australianMobile, smsPhone } from '@/lib/smsTypes';
 
 import AdminRecordShell from '@/components/admin/AdminRecordShell';
 
+import { BookingReadError, readBooking } from '@/lib/bookingReads';
 import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -222,7 +223,9 @@ export default function BookingView() {
   const params = useParams<{ id: string }>();
   const id = params.id;
   const [b, setB] = useState<Booking | null>(null);
-  const [state, setState] = useState<'loading' | 'ok' | 'notfound'>('loading');
+  const [state, setState] = useState<'loading' | 'ok' | 'notfound' | 'error'>('loading');
+  const [bookingStale, setBookingStale] = useState(false);
+  const [retryRead, setRetryRead] = useState(0);
   const [edit, setEdit] = useState(false);
   const [form, setForm] = useState<EditForm | null>(null);
   const [saving, setSaving] = useState(false);
@@ -375,16 +378,27 @@ export default function BookingView() {
   };
 
   useEffect(() => {
-    (async () => {
-      try {
-        const res = await fetch(`/api/admin/bookings/${id}`);
-        if (res.status === 401) { router.replace('/admin?booking=' + encodeURIComponent(id)); return; }
-        if (res.status === 404) { setState('notfound'); return; }
-        const data: Booking = await res.json();
-        setB(data); setForm(toForm(data)); setState('ok');
-      } catch { setState('notfound'); }
-    })();
-  }, [id, router]);
+    const controller = new AbortController();
+    setState('loading');
+    void readBooking(id, profile, controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      setB(result.data); setForm(toForm(result.data)); setBookingStale(result.stale); setState('ok');
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      if (error instanceof BookingReadError && [401, 403].includes(error.status)) {
+        router.replace('/admin?booking=' + encodeURIComponent(id));
+        return;
+      }
+      setState(error instanceof BookingReadError && error.status === 404 ? 'notfound' : 'error');
+    });
+    return () => controller.abort();
+  }, [id, profile, retryRead, router]);
+
+  useEffect(() => {
+    const retry = () => setRetryRead(value => value + 1);
+    window.addEventListener('online', retry);
+    return () => window.removeEventListener('online', retry);
+  }, []);
 
   // Invoices, to show which are linked to this booking.
   useEffect(() => { loadInvoices(); }, []);
@@ -649,6 +663,12 @@ export default function BookingView() {
           <div className="space-y-3">{[0, 1, 2, 3].map(i => <div key={i} className="h-14 bg-white/5 rounded-lg animate-pulse" />)}</div>
         )}
 
+        {(state === 'error' || state === 'ok' && bookingStale) && (
+          <p role="status" className="mb-4 rounded-lg border border-amber-400/30 px-3 text-sm text-amber-100">
+            {state === 'error' ? 'Could not load this booking.' : 'Showing the last loaded booking. Changes may be missing.'}{' '}
+            <button type="button" className="min-h-11 underline" onClick={() => setRetryRead(value => value + 1)}>Retry</button>
+          </p>
+        )}
         {state === 'notfound' && (
           <div className="text-center py-20 text-slate-500">
             Booking not found. <Link href="/admin/dashboard" className="text-sky-400">Back to dashboard</Link>

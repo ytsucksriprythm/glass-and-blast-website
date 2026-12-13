@@ -12,6 +12,7 @@ import {
   LayoutDashboard, Calendar as CalendarIcon, CalendarClock, FileText, Repeat,
   BarChart3, Settings as SettingsIcon, LogOut, Menu, X, PhoneCall, MessageSquare, ChevronDown,
 } from 'lucide-react';
+import { clearBookingReads } from '@/lib/bookingReads';
 import { APP_VERSION } from '@/lib/version';
 
 // Single source of truth for admin nav order: Overview, Bookings, Calendar,
@@ -62,6 +63,7 @@ export function adminNavItems(opts: {
 function useLogout() {
   const router = useRouter();
   return async () => {
+    clearBookingReads();
     await fetch('/api/admin/login', { method: 'DELETE' });
     router.push('/admin');
   };

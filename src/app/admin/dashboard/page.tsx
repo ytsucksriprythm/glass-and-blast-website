@@ -2,6 +2,8 @@
 
 import SmartActions from '@/components/admin/SmartActions';
 
+import { useStaffProfile } from '@/components/admin/StaffSession';
+import { BookingReadError, clearBookingReads, readBookingList } from '@/lib/bookingReads';
 import { Suspense, useState, useEffect, useCallback, useRef } from 'react';
 import UnreadTexts from '@/components/admin/UnreadTexts';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -953,6 +955,9 @@ function DashboardContent() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [loading, setLoading] = useState(true);
+  const profile = useStaffProfile();
+  const [bookingProblem, setBookingProblem] = useState<'stale' | 'error' | null>(null);
+  const bookingRequest = useRef(0);
   const [activeTab, setActiveTab] = useState<'overview' | 'bookings' | 'business' | 'site'>('overview');
   const moreSheet = useMoreSheet();
 
@@ -1169,6 +1174,7 @@ function DashboardContent() {
   }, [router]);
 
   const fetchData = useCallback(async (signal?: AbortSignal) => {
+    const request = ++bookingRequest.current;
     const params = new URLSearchParams();
     if (activeTab === 'bookings') {
       params.set('status', statusFilter.join(',') || 'all');
@@ -1178,24 +1184,34 @@ function DashboardContent() {
       params.set('search', query);
     }
     try {
-      const res = await fetch('/api/admin/bookings?' + params, { signal });
-      if (res.status === 401) router.push('/admin');
-      if (!res.ok) throw new Error();
-      const rows: Booking[] = await res.json();
-      if (!signal?.aborted) setBookings(rows);
-    } catch {
-      if (!signal?.aborted) toast.error('Failed to load bookings');
+      const result = await readBookingList(params, profile, signal);
+      if (signal?.aborted || request !== bookingRequest.current) return;
+      setBookings(result.data);
+      setBookingProblem(result.stale ? 'stale' : null);
+    } catch (error) {
+      if (signal?.aborted || request !== bookingRequest.current) return;
+      if (error instanceof BookingReadError && [401, 403].includes(error.status)) {
+        setBookings([]);
+        router.replace('/admin');
+      } else setBookingProblem('error');
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (!signal?.aborted && request === bookingRequest.current) setLoading(false);
     }
-  }, [activeTab, statusFilter, serviceFilter, sortField, sortOrder, query, router]);
+  }, [activeTab, profile, statusFilter, serviceFilter, sortField, sortOrder, query, router]);
 
   useEffect(() => { void fetchStats(); }, [fetchStats]);
   useEffect(() => {
     if (!listReady || activeTab === "business" || activeTab === "site") return;
     const controller = new AbortController();
-    void fetchData(controller.signal);
-    return () => controller.abort();
+    const refresh = () => { if (!document.hidden) void fetchData(controller.signal); };
+    refresh();
+    window.addEventListener('online', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      controller.abort();
+      window.removeEventListener('online', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, [activeTab, fetchData, listReady]);
   useEffect(() => {
     if (loading || restoreScroll.current === null) return;
@@ -1244,9 +1260,12 @@ function DashboardContent() {
     } catch { /* best-effort */ }
     if (signal.aborted) return;
     try {
-      const bRes = await fetch(`/api/admin/bookings?status=${statusFilter.join(',') || 'all'}&service=${serviceFilter.join(',') || 'all'}&sort=${sortField}&order=${sortOrder}&search=${encodeURIComponent(query)}`, { signal });
-      if (!bRes.ok) return;
-      const fresh: Booking[] = await bRes.json();
+      const result = await readBookingList(new URLSearchParams({
+        status: statusFilter.join(',') || 'all', service: serviceFilter.join(',') || 'all',
+        sort: sortField, order: sortOrder, search: query,
+      }), profile, signal);
+      if (result.stale || signal.aborted) return;
+      const fresh = result.data;
       const known = new Set(bookingsRef.current.map(b => b.id));
       const added = fresh.filter(b => !known.has(b.id));
       if (signal.aborted || added.length === 0) return;
@@ -1255,7 +1274,7 @@ function DashboardContent() {
       if (sRes.ok) setStats(await sRes.json());
       toast.success(added.length === 1 ? `New booking: ${added[0].name}` : `${added.length} new bookings`);
     } catch { /* try again next tick */ }
-  }, [statusFilter, serviceFilter, sortField, sortOrder, query]);
+  }, [profile, statusFilter, serviceFilter, sortField, sortOrder, query]);
 
   useEffect(() => {
     if (activeTab !== 'bookings') return;
@@ -1300,6 +1319,7 @@ function DashboardContent() {
   }, [activeTab, bizStats, siteStats, bizLoading, siteLoading, fetchBusiness, fetchSite]);
 
   const logout = async () => {
+    clearBookingReads();
     await fetch('/api/admin/login', { method: 'DELETE' });
     router.push('/admin');
   };
@@ -1606,6 +1626,12 @@ const openBooking = (id: string) => {
         )}
 
         <main className="flex-1 overflow-auto p-4 sm:p-6 space-y-6 pb-28 lg:pb-6">
+          {bookingProblem && (activeTab === 'bookings' || activeTab === 'overview') && (
+            <p role="status" className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 text-sm text-amber-100">
+              {bookingProblem === 'stale' || bookings.length ? 'Showing previously loaded bookings. Changes may be missing.' : 'Bookings could not be loaded.'}{' '}
+              <button type="button" className="min-h-11 underline" onClick={() => void fetchData()}>Retry</button>
+            </p>
+          )}
           <AnimatePresence mode="wait">
             {/* ── OVERVIEW ─────────────────────────────────────────────── */}
             {activeTab === 'overview' && (
@@ -1766,7 +1792,7 @@ const openBooking = (id: string) => {
 
                 <div className="flex items-center justify-between px-1">
                   <div className="text-slate-500 text-sm">
-                    {loading ? 'Loading...' : `${mainBookings.length} ${bookingsView === 'leads' ? 'lead' : 'job'}${mainBookings.length !== 1 ? 's' : ''}`}
+                    {loading ? 'Loading...' : bookingProblem && !mainBookings.length ? 'Bookings unavailable' : `${mainBookings.length} ${bookingsView === 'leads' ? 'lead' : 'job'}${mainBookings.length !== 1 ? 's' : ''}`}
                   </div>
                   <button onClick={() => { setSelectMode(m => !m); setSelected(new Set()); }} className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-semibold cursor-pointer transition-colors ${selectMode ? 'bg-sky-500 text-white' : 'glass border border-white/10 text-slate-300 hover:text-white'}`}>
                     <CheckSquare className="w-4 h-4" /> {selectMode ? 'Done' : 'Select'}
@@ -1816,7 +1842,7 @@ const openBooking = (id: string) => {
                     Array.from({ length: 4 }).map((_, i) => <div key={i} className="glass rounded-2xl border border-white/8 p-4 h-32 animate-pulse" />)
                   ) : mainBookings.length === 0 ? (
                     <div className="glass rounded-2xl border border-white/8 p-10 text-center text-slate-600">
-                      <Calendar className="w-8 h-8 mx-auto mb-3 opacity-30" /> No bookings found
+                      <Calendar className="w-8 h-8 mx-auto mb-3 opacity-30" /> {bookingProblem ? 'No results in the available data' : 'No bookings found'}
                     </div>
                   ) : listItems.map((item) => item.kind === 'booking'
                     ? <BookingCard key={item.booking.id} b={item.booking} actions={rowActions} />
@@ -1860,7 +1886,7 @@ const openBooking = (id: string) => {
                   ) : mainBookings.length === 0 ? (
                     <div className="px-6 py-16 text-center text-slate-600">
                       <Calendar className="w-8 h-8 mx-auto mb-3 opacity-30" />
-                      No bookings found
+                      {bookingProblem ? 'No results in the available data' : 'No bookings found'}
                     </div>
                   ) : (
                     listItems.map((item) => item.kind === 'booking'

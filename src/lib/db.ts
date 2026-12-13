@@ -838,8 +838,8 @@ function writeFile(rows: Booking[]): void {
 
 export async function getBookings(): Promise<Booking[]> {
   if (sql) {
+    await ensureSchema();
     return withTimeout((async () => {
-      await ensureSchema();
       const rows = await sql`SELECT * FROM bookings WHERE deleted_at IS NULL ORDER BY created_at DESC`;
       return (rows as any[]).map(rowToBooking);
     })());
@@ -852,8 +852,8 @@ export async function getBookings(): Promise<Booking[]> {
 // there is no separate calendar store).
 export async function getBookingsInRange(startISO: string, endISO: string): Promise<Booking[]> {
   if (sql) {
+    await ensureSchema();
     return withTimeout((async () => {
-      await ensureSchema();
       const rows = await sql`
         SELECT * FROM bookings
         WHERE deleted_at IS NULL AND scheduled_at IS NOT NULL AND scheduled_at >= ${startISO} AND scheduled_at < ${endISO}
@@ -869,7 +869,7 @@ export async function getBookingsInRange(startISO: string, endISO: string): Prom
 export async function getBookingById(id: string): Promise<Booking | null> {
   if (sql) {
     await ensureSchema();
-    const rows = await sql`SELECT * FROM bookings WHERE id = ${id} LIMIT 1`;
+    const rows = await withTimeout(sql`SELECT * FROM bookings WHERE id = ${id} LIMIT 1`);
     const arr = rows as any[];
     return arr.length ? rowToBooking(arr[0]) : null;
   }
