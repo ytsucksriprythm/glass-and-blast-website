@@ -14,12 +14,14 @@ import { sydneyDay } from './callingTypes';
 import { dataFlowsCutoverReady, dataFlowsSender, getDataFlowsDelivery, sendDataFlowsSms, smsEstimate } from './dataFlowsSms';
 import { claimSmsRoute, getSmsBySid } from './db';
 import type { SmsProvider } from './smsTypes';
+import type { QuoteOffer } from './quoteOutreachTypes';
+import { quoteOfferStillAvailable, runQuoteOutreach } from './quoteOutreach';
 
 export type SmsTarget = {
   kind: Exclude<SmsKind, 'reply' | 'staff-alert' | 'welcome'>; recordId: string;
   bookingReminderHours?: BookingSmsReminderHours;
 };
-type SendInput = SmsTarget & { bookingIntro?: string; requestId?: string; text?: string; automatic?: boolean; reminderNumber?: number; expected?: { phone: string; body: string } };
+type SendInput = SmsTarget & { bookingIntro?: string; quoteOffer?: QuoteOffer; requestId?: string; text?: string; automatic?: boolean; reminderNumber?: number; expected?: { phone: string; body: string } };
 export class SmsError extends Error {
   constructor(message: string, public status = 409) { super(message); }
 }
@@ -203,7 +205,12 @@ export async function dispatchSms(id: string) {
     await changeSms(row, { status: 'canceled', error: 'This number is opted out or can no longer receive SMS.' });
     return getSms(id);
   }
-  if (row.kind !== 'welcome' && row.kind !== 'staff-alert' && !await hasSubmittedCustomerSms(row.phone)) {
+  if (row.quoteOffer && !await quoteOfferStillAvailable(row.quoteOffer)) {
+    await changeSms(row, { status: 'canceled', error: 'The quote time or lead changed before sending.' });
+    return getSms(id);
+  }
+  // The quote invitation already identifies the business and includes opt-out instructions.
+  if (!row.quoteOffer && row.kind !== 'welcome' && row.kind !== 'staff-alert' && !await hasSubmittedCustomerSms(row.phone)) {
     const welcomeId = key('sms-welcome', row.phone);
     const now = new Date().toISOString();
     await insertSms({ id: welcomeId, kind: 'welcome', phone: row.phone, recordId: null,
@@ -306,7 +313,8 @@ export async function sendSms(input: SendInput, actor: string) {
   if (!route.senderNumber) throw new SmsError('The assigned SMS sender is not configured.', 503);
   await insertSms({ id, kind: input.kind, recordId, phone: target.phone, body, direction: 'outbound',
     provider: route.provider, senderNumber: route.senderNumber, ...smsAccounting(body, route.provider),
-    status: 'pending', actor, automatic: input.automatic, bookingIntro: input.bookingIntro, bookingReminderHours: input.bookingReminderHours,
+    status: 'pending', actor, automatic: input.automatic, bookingIntro: input.bookingIntro,
+    quoteOffer: input.quoteOffer, bookingReminderHours: input.bookingReminderHours,
     createdAt: now, updatedAt: now });
   return dispatchSms(id);
 }
@@ -475,6 +483,13 @@ export async function runSmsCron() {
   });
   if (!smsAutomation()) return { enabled: true, checked: work.length };
   const settings = await getSettings();
+  const quoteOffersSubmitted = await runQuoteOutreach(settings, (offer, text) => sendSms({
+    kind: 'manual', recordId: offer.bookingId, text, automatic: true, quoteOffer: offer,
+    requestId: 'facebook-quote-offer',
+  }, 'system')).catch(error => {
+    console.error('Could not process quote outreach', error instanceof Error ? error.name : 'Unknown error');
+    return 0;
+  });
   const now = Date.now();
   const bookingReminders = (await Promise.all(BOOKING_SMS_REMINDERS.filter(({ key, hours }) =>
     settings[key] && Number.isFinite(settings.smsBookingReminderEnabledAt?.[hours])).map(async ({ hours }) => {
@@ -509,7 +524,7 @@ export async function runSmsCron() {
     } catch { /* Paid, canceled, and incomplete invoices leave the reminder queue. */ }
   }
   await bounded(due, item => sendSms({ kind: 'reminder', recordId: item.recordId, automatic: true, reminderNumber: item.number }, 'system'));
-  return { enabled: true, remindersChecked: due.length, bookingRemindersChecked: bookingReminders.length, checked: work.length };
+  return { enabled: true, remindersChecked: due.length, bookingRemindersChecked: bookingReminders.length, quoteOffersSubmitted, checked: work.length };
 }
 
 export async function listSmsConversations(incomingOnly = false, profile?: StaffProfile) {

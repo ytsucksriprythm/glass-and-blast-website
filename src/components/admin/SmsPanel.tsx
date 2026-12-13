@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { MessageSquare, Send } from 'lucide-react';
 import Link from 'next/link';
 import { australianMobile, hasReadSms, smsMessageTime, smsReadLabel, smsReadReceipts, SMS_READ_EVENT, SMS_SENT_EVENT, type SmsMessage, type SmsPreference, type SmsReadState } from '@/lib/smsTypes';
+import { smsPreviewText, smsThreadBubbles } from '@/lib/smsReactions';
 import type { StaffProfile } from '@/lib/staff';
 import type { Quote } from '@/lib/quote';
 import type { Invoice } from '@/lib/invoice';
@@ -12,6 +13,7 @@ import ConversationSmartActions from './ConversationSmartActions';
 
 type Kind = 'quote' | 'invoice' | 'booking' | 'manual';
 type History = {
+  smartActionsEnabled: boolean;
   phone: string; messages: SmsMessage[]; preference: SmsPreference | null; enabled: boolean; demo?: boolean;
   readState: SmsReadState; chatgptReads: Record<string, StaffProfile[]>; latestIncoming?: Pick<SmsMessage, 'id' | 'createdAt'>;
 };
@@ -129,6 +131,7 @@ export default function SmsPanel({ kind, recordId, needsApproval = false, onQuot
     finally { setBusy(false); }
   };
 
+  const bubbles = chat && history ? smsThreadBubbles(history.messages) : [];
   const content = <div className={conversation ? 'flex min-h-0 flex-1 flex-col gap-2 p-3' : 'space-y-3'}>
     {!history && !loadError && <p role="status" className="text-sm text-slate-300">Loading SMS…</p>}
     {history && <>
@@ -143,11 +146,12 @@ export default function SmsPanel({ kind, recordId, needsApproval = false, onQuot
         {history.messages.length ? <ul ref={thread} aria-label="SMS conversation" tabIndex={0}
           onScroll={event => { const list = event.currentTarget; keepAtBottom.current = list.scrollHeight - list.scrollTop - list.clientHeight < 40; }}
           className={(conversation ? 'min-h-0 flex-1 ' : 'max-h-72 ') + 'space-y-3 overflow-y-auto overscroll-contain rounded-lg bg-navy-900/50 p-2'}>
-          {[...history.messages].reverse().map(message => {
+          {bubbles.map(({ message, reaction }) => {
             const inbound = message.direction === 'inbound';
             const messageTime = smsMessageTime(message);
             return <li key={message.id} className={'flex flex-col ' + (inbound ? 'items-start' : 'items-end')}>
-              <p className={'max-w-[90%] whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-sm text-white ' + (inbound ? 'rounded-bl-sm bg-navy-700' : 'rounded-br-sm bg-sky-800')}>{message.body}</p>
+              <p className={'max-w-[90%] whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-sm text-white ' + (inbound ? 'rounded-bl-sm bg-navy-700' : 'rounded-br-sm bg-sky-800')}>{inbound ? smsPreviewText(message) : message.body}</p>
+              {reaction && <span className="mt-1 rounded-full bg-navy-700 px-2 py-0.5 text-xs text-white"><span aria-hidden="true">{reaction.emoji}</span> {reaction.verb}</span>}
               <div className="mt-1 text-xs text-slate-300">
                 <time dateTime={messageTime}>{new Date(messageTime).toLocaleString('en-AU', { timeZone: 'Australia/Sydney', dateStyle: 'short', timeStyle: 'short' })}</time>
                 {!inbound && <span> · {message.status}</span>}
@@ -161,7 +165,7 @@ export default function SmsPanel({ kind, recordId, needsApproval = false, onQuot
                 <Link className="inline-flex min-h-11 items-center text-xs font-semibold text-sky-300"
                   href={'/admin/invoices/' + encodeURIComponent(message.recordId) + '?from=' + encodeURIComponent(conversation.href)}>View invoice</Link>}
               {message.error && <p className="text-xs text-red-300">{message.error}</p>}
-              {conversation && message.id === newest && !history.demo && canReply &&
+              {conversation && history.smartActionsEnabled && message.id === bubbles.at(-1)?.message.id && !history.demo && canReply &&
                 <ConversationSmartActions phone={history.phone} />}
             </li>;
           })}

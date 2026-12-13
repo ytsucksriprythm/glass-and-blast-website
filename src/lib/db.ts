@@ -1,4 +1,5 @@
 import { overlapsBooking } from './smartActionRules';
+import type { QuoteOffer } from './quoteOutreachTypes';
 import type { SmartActionRecord } from './smartActionTypes';
 import { BOOKING_SMS_REMINDERS, COLD_ACTIVITY_MS, hasReadSms, smsMessageTime, smsPhone, type SmsMessage, type SmsPreference, type SmsReadState, type SmsRoute } from './smsTypes';
 import { callState, sydneyDay, type CallState } from './callingTypes';
@@ -32,6 +33,7 @@ const BUSINESS_PROFILE_PATH = path.join(process.cwd(), 'data', 'business-profile
 const GUEST_PATH = path.join(process.cwd(), 'data', 'guests.json');
 const GROUP_PATH = path.join(process.cwd(), 'data', 'booking-groups.json');
 const SETTINGS_PATH = path.join(process.cwd(), 'data', 'settings.json');
+const QUOTE_OFFERS_PATH = path.join(process.cwd(), 'data', 'quote-offers.json');
 const ACTIVITY_PATH = path.join(process.cwd(), 'data', 'activity-log.json');
 const INVOICE_VIEWS_PATH = path.join(process.cwd(), 'data', 'invoice-views.json');
 const VAULT_PATH = path.join(process.cwd(), 'data', 'vault.json');
@@ -696,6 +698,13 @@ export async function ensureSchema(): Promise<void> {
       await sql`CREATE TABLE IF NOT EXISTS sms_routes (
         phone TEXT PRIMARY KEY, data JSONB NOT NULL
       )`;
+      await sql`CREATE TABLE IF NOT EXISTS quote_offers (
+        booking_id TEXT PRIMARY KEY,
+        phone TEXT NOT NULL,
+        start_at TIMESTAMPTZ NOT NULL,
+        end_at TIMESTAMPTZ NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL
+      )`;
       await sql`CREATE TABLE IF NOT EXISTS sms_read_state (
         phone TEXT NOT NULL, profile TEXT NOT NULL, message_id TEXT NOT NULL,
         message_at TIMESTAMPTZ NOT NULL, read_at TIMESTAMPTZ NOT NULL,
@@ -875,6 +884,59 @@ export async function getBookingById(id: string): Promise<Booking | null> {
   }
   const row = readFile().find(b => b.id === id);
   return row ? localCallingRecord(row).booking : null;
+}
+
+function localQuoteOffers(): QuoteOffer[] {
+  if (!fs.existsSync(QUOTE_OFFERS_PATH)) return [];
+  return JSON.parse(fs.readFileSync(QUOTE_OFFERS_PATH, 'utf8'));
+}
+
+export async function claimQuoteOffer(offer: QuoteOffer): Promise<boolean> {
+  const now = new Date().toISOString();
+  if (sql) {
+    await ensureSchema();
+    const [, rows] = await sql.transaction([
+      sql`SELECT pg_advisory_xact_lock(hashtext('smart-action:calendar'))`,
+      sql`INSERT INTO quote_offers (booking_id, phone, start_at, end_at, expires_at)
+        SELECT ${offer.bookingId}, ${offer.phone}, ${offer.start}, ${offer.end}, ${offer.expiresAt}
+        WHERE EXISTS (SELECT 1 FROM bookings WHERE id = ${offer.bookingId}
+          AND source = 'facebook-lead-ad' AND status = 'uncontacted' AND deleted_at IS NULL AND scheduled_at IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM quote_offers WHERE expires_at > now() AND
+          (phone = ${offer.phone} OR (start_at < ${offer.end} AND end_at > ${offer.start})))
+        AND NOT EXISTS (SELECT 1 FROM bookings WHERE deleted_at IS NULL AND status <> 'cancelled'
+          AND scheduled_at < ${offer.end} AND COALESCE(scheduled_end, scheduled_at + interval '120 minutes') > ${offer.start})
+        ON CONFLICT (booking_id) DO NOTHING RETURNING booking_id`,
+    ]);
+    return rows.length === 1;
+  }
+  const offers = localQuoteOffers();
+  const bookings = readFile();
+  const booking = bookings.find(job => job.id === offer.bookingId);
+  if (!booking || booking.source !== 'facebook-lead-ad' || booking.status !== 'uncontacted' ||
+      booking.deletedAt || booking.scheduledAt || overlapsBooking(bookings, booking.id, offer.start, offer.end) ||
+      offers.some(row => row.bookingId === offer.bookingId || (row.expiresAt > now &&
+        (row.phone === offer.phone || (row.start < offer.end && row.end > offer.start))))) return false;
+  fs.mkdirSync(path.dirname(QUOTE_OFFERS_PATH), { recursive: true });
+  fs.writeFileSync(QUOTE_OFFERS_PATH, JSON.stringify([...offers, offer], null, 2));
+  return true;
+}
+
+export async function getQuoteOffer(bookingId: string): Promise<QuoteOffer | undefined> {
+  if (!sql) return localQuoteOffers().find(offer => offer.bookingId === bookingId);
+  await ensureSchema();
+  const [row] = await sql`SELECT * FROM quote_offers WHERE booking_id = ${bookingId}`;
+  if (row) return { bookingId, phone: row.phone, start: new Date(row.start_at).toISOString(),
+    end: new Date(row.end_at).toISOString(), expiresAt: new Date(row.expires_at).toISOString() };
+}
+
+export async function listActiveQuoteOffers(now: string): Promise<QuoteOffer[]> {
+  if (!sql) return localQuoteOffers().filter(offer => offer.expiresAt > now);
+  await ensureSchema();
+  const rows = await sql`SELECT * FROM quote_offers WHERE expires_at > ${now}`;
+  return rows.map(row => ({
+    bookingId: row.booking_id, phone: row.phone, start: new Date(row.start_at).toISOString(),
+    end: new Date(row.end_at).toISOString(), expiresAt: new Date(row.expires_at).toISOString(),
+  }));
 }
 
 // Meta's Google Sheets connector prefixes phone answers with "p:" (e.g.

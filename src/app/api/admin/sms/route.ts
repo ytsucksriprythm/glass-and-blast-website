@@ -31,16 +31,18 @@ export async function GET(request: Request) {
     const { phone } = await resolveSmsTarget(parsed.data);
     const manual = parsed.data.kind === 'manual';
     const thread = listSms(phone, false);
-    const [messages, preference, states, incoming, chatgptReads] = await Promise.all([
+    const [messages, preference, states, incoming, chatgptReads, settings] = await Promise.all([
       thread, getSmsPreference(phone),
       manual ? listSmsReadStates(phone) : null,
       manual ? listLatestCustomerSms(true, phone) : [],
       manual ? thread.then(rows => listChatgptSmsReads(rows.filter(row => row.direction === 'inbound').map(row => row.id))) : {},
+      getSettings(),
     ]);
     const latestIncoming = incoming[0];
-    const demo = isLarpPhone(phone) && (await getSettings()).larpModeActive;
+    const demo = isLarpPhone(phone) && settings.larpModeActive;
     return NextResponse.json({
       phone, messages, preference, readState: states?.[phone] ?? {}, chatgptReads, enabled: smsEnabled() || demo, demo,
+      smartActionsEnabled: settings.smartActionsAiEnabled,
       latestIncoming: latestIncoming && { id: latestIncoming.id, createdAt: latestIncoming.createdAt },
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) { return failure(error); }

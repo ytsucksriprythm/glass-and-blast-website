@@ -1242,8 +1242,8 @@ export default function SettingsPage() {
               </Section>
 
               <Section title="Smart Actions" icon={Sparkles}>
-                <Toggle label="Gemini Smart Actions"
-                  sub="Uses recent incoming and outgoing texts to suggest actions and prioritise the dashboard. Rule-based suggestions stay active when this is off."
+                <Toggle label="Enable Smart Actions"
+                  sub="Show booking suggestions, reply drafts and follow-ups. Save changes to apply."
                   checked={s.smartActionsAiEnabled ?? true} onChange={value => set('smartActionsAiEnabled', value)} />
               </Section>
 

@@ -1,7 +1,7 @@
 'use client';
 
 import { BookingReadError, readCalendar } from '@/lib/bookingReads';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import { STAFF_PROFILES } from '@/lib/staff';
 import { readStaffPreference, writeStaffPreference, useStaffProfile } from '@/components/admin/StaffSession';
@@ -13,6 +13,8 @@ import type { Booking, BookingStatus } from '@/lib/db';
 import { AdminSidebar, AdminMobileNav, AdminMoreSheet, useMoreSheet, adminNavItems } from '@/components/admin/AdminNav';
 import { AddressLink } from '@/components/AddressLink';
 import ScheduleBookingSheet from '@/components/admin/ScheduleBookingSheet';
+import QuoteOutreachPanel from '@/components/admin/QuoteOutreachPanel';
+import { QUOTE_SLOT_MS, type QuoteWindow } from '@/lib/quoteOutreachTypes';
 
 type View = 'agenda' | 'day' | 'week' | 'month';
 
@@ -56,6 +58,7 @@ export default function CalendarPage() {
   const [anchor, setAnchor] = useState<Date>(startOfDay(new Date()));
   const [initialized, setInitialized] = useState(false);
   const [bookings, setBookings] = useState<Booking[]>([]);
+  const [quoteWindows, setQuoteWindows] = useState<QuoteWindow[]>([]);
   const [loading, setLoading] = useState(true);
   const [edit, setEdit] = useState<Booking | null>(null);
   const [addFor, setAddFor] = useState<Date | null>(null);
@@ -175,6 +178,7 @@ export default function CalendarPage() {
       </header>
 
       <main className="max-w-5xl mx-auto px-3 sm:px-4 py-4 pb-28">
+        <QuoteOutreachPanel onWindows={setQuoteWindows} />
         {/* Scheduling an existing booking */}
         {scheduleFor && (
           <div className="mb-4 rounded-xl border border-sky-400/30 bg-sky-400/10 px-4 py-3 flex items-center justify-between gap-3">
@@ -214,14 +218,15 @@ export default function CalendarPage() {
           <div className="space-y-5">
             {Array.from({ length: 7 }, (_, offset) => addDays(anchor, offset)).map(day => {
               const items = byDay(day).filter(b => !["cancelled", "cold"].includes(b.status));
+              const windows = windowsForDay(day, quoteWindows);
               const today = startOfDay(new Date());
-              if (!items.length && !sameDay(day, today) && !sameDay(day, addDays(today, 1))) return null;
+              if (!items.length && !windows.length && !sameDay(day, today) && !sameDay(day, addDays(today, 1))) return null;
               const label = sameDay(day, today) ? 'Today' : sameDay(day, addDays(today, 1)) ? 'Tomorrow' :
                 day.toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'short' });
               return (
                 <section key={day.toISOString()} className="space-y-2">
                   <h2 className="font-semibold text-white">{label}</h2>
-                  {items.length ? items.map(booking => (
+                  {items.length || windows.length ? <CalendarEntries items={items} windows={windows} renderBooking={booking => (
                     <div key={booking.id} className="crm-panel flex flex-wrap items-center gap-2 p-3">
                       <button onClick={() => openBooking(booking)} className="min-h-11 min-w-0 flex-1 text-left">
                         <span className="block text-sm text-sky-300">{timeLabel(booking.scheduledAt!)} · {['uncontacted', 'contacted', 'quote-booked'].includes(booking.status) ? 'Quote visit' : 'Job'}</span>
@@ -230,22 +235,24 @@ export default function CalendarPage() {
                       </button>
                       <button onClick={() => setEdit(booking)} className="min-h-11 rounded-lg border border-white/10 px-3 text-sm text-sky-300">Reschedule</button>
                     </div>
-                  )) : <p className="text-sm text-slate-300">No appointments.</p>}
+                  )} /> : <p className="text-sm text-slate-300">No appointments.</p>}
                 </section>
               );
             })}
-            {!agendaHasItems && !sameDay(anchor, startOfDay(new Date())) && <p className="text-slate-300">No appointments in this period.</p>}
+            {!agendaHasItems && !quoteWindows.some(window => Date.parse(window.start) < end.getTime() &&
+              Date.parse(window.end) > start.getTime()) && !sameDay(anchor, startOfDay(new Date())) &&
+              <p className="text-slate-300">No appointments in this period.</p>}
           </div>
         )}
 
         {!loading && !calendarError && view === 'month' && (
-          <MonthGrid anchor={anchor} byDay={byDay} onOpen={openBooking} onDay={openDay} />
+          <MonthGrid anchor={anchor} byDay={byDay} quoteWindows={quoteWindows} onOpen={openBooking} onDay={openDay} />
         )}
         {!loading && !calendarError && view === 'week' && (
-          <WeekView anchor={anchor} byDay={byDay} onOpen={openBooking} onAdd={setAddFor} onDay={openDay} />
+          <WeekView anchor={anchor} byDay={byDay} quoteWindows={quoteWindows} onOpen={openBooking} onAdd={setAddFor} onDay={openDay} />
         )}
         {!loading && !calendarError && view === 'day' && (
-          <DayView day={anchor} items={byDay(anchor)} onOpen={openBooking} onAdd={() => setAddFor(anchor)} />
+          <DayView day={anchor} items={byDay(anchor)} windows={windowsForDay(anchor, quoteWindows)} onOpen={openBooking} onAdd={() => setAddFor(anchor)} />
         )}
       </main>
 
@@ -280,9 +287,61 @@ function Chip({ b, onClick }: { b: Booking; onClick: () => void }) {
   );
 }
 
+function windowsForDay(day: Date, windows: QuoteWindow[]) {
+  const start = startOfDay(day).getTime();
+  const end = addDays(startOfDay(day), 1).getTime();
+  return windows.filter(window => Date.parse(window.start) < end && Date.parse(window.end) > start);
+}
+
+function CalendarEntries({ items, windows, renderBooking, compact = false, limit }: {
+  items: Booking[]; windows: QuoteWindow[]; renderBooking: (booking: Booking) => ReactNode;
+  compact?: boolean; limit?: number;
+}) {
+  const inside = (booking: Booking, window: QuoteWindow) => booking.scheduledAt &&
+    Date.parse(booking.scheduledAt) >= Date.parse(window.start) && Date.parse(booking.scheduledAt) < Date.parse(window.end);
+  const outside = items.filter(booking => !windows.some(window => inside(booking, window)));
+  const entries = [
+    ...outside.slice(0, limit).map(booking => ({ key: booking.id, start: booking.scheduledAt!, content: renderBooking(booking) })),
+    ...windows.map(window => {
+      const start = Date.parse(window.start);
+      const slots = Array.from({ length: Math.floor((Date.parse(window.end) - start) / QUOTE_SLOT_MS) }, (_, index) => {
+        const slot = start + index * QUOTE_SLOT_MS;
+        return items.some(booking => {
+          if (booking.status === 'cancelled' || !booking.scheduledAt) return false;
+          const begin = Date.parse(booking.scheduledAt);
+          const finish = Date.parse(booking.scheduledEnd ?? '') || begin + 2 * QUOTE_SLOT_MS;
+          return begin < slot + QUOTE_SLOT_MS && finish > slot;
+        });
+      });
+      const filled = slots.filter(Boolean).length;
+      return {
+        key: window.id,
+        start: window.start,
+        content: <section aria-label="Quote availability" className={'min-w-0 space-y-1 rounded-md border border-dashed border-sky-400/30 bg-sky-400/10 ' + (compact ? 'p-1' : 'p-3')}>
+          <div className={'font-semibold text-sky-200 ' + (compact ? 'text-[10px]' : 'text-sm')}>{compact ? 'Quotes' : 'Quote availability'}</div>
+          <div className={compact ? 'text-[10px] leading-tight text-slate-200' : 'text-xs text-slate-200'}>
+            <span className={compact ? 'block' : ''}>{timeLabel(window.start)} – {timeLabel(window.end)}</span>
+            {!compact && ' · '}{filled}/{slots.length} filled
+          </div>
+          <div aria-hidden="true" className="flex gap-0.5">
+            {slots.map((occupied, index) => <div key={index} className={'h-1 flex-1 rounded-full ' + (occupied ? 'bg-sky-300' : 'bg-sky-300/20')} />)}
+          </div>
+          {items.filter(booking => inside(booking, window)).map(booking => (
+            <div key={booking.id} className="min-w-0">{renderBooking(booking)}</div>
+          ))}
+        </section>,
+      };
+    }),
+  ].sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+  return <>
+    {entries.map(entry => <div key={entry.key} className="min-w-0">{entry.content}</div>)}
+    {limit !== undefined && outside.length > limit && <div className="text-[10px] text-slate-400">+{outside.length - limit} more</div>}
+  </>;
+}
+
 // ─── Month ──────────────────────────────────────────────────────────────────
-function MonthGrid({ anchor, byDay, onOpen, onDay }: {
-  anchor: Date; byDay: (d: Date) => Booking[]; onOpen: (b: Booking) => void; onDay: (d: Date) => void;
+function MonthGrid({ anchor, byDay, quoteWindows, onOpen, onDay }: {
+  anchor: Date; byDay: (d: Date) => Booking[]; quoteWindows: QuoteWindow[]; onOpen: (b: Booking) => void; onDay: (d: Date) => void;
 }) {
   const first = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
   const gridStart = mondayOf(first);
@@ -309,8 +368,8 @@ function MonthGrid({ anchor, byDay, onOpen, onDay }: {
                 </button>
               </div>
               <div className="space-y-1">
-                {items.slice(0, 3).map(b => <Chip key={b.id} b={b} onClick={() => onOpen(b)} />)}
-                {items.length > 3 && <div className="text-[10px] text-slate-500 pl-1">+{items.length - 3} more</div>}
+                <CalendarEntries compact limit={3} items={items} windows={windowsForDay(d, quoteWindows)}
+                  renderBooking={b => <Chip b={b} onClick={() => onOpen(b)} />} />
               </div>
             </div>
           );
@@ -321,8 +380,8 @@ function MonthGrid({ anchor, byDay, onOpen, onDay }: {
 }
 
 // ─── Week ───────────────────────────────────────────────────────────────────
-function WeekView({ anchor, byDay, onOpen, onAdd, onDay }: {
-  anchor: Date; byDay: (d: Date) => Booking[]; onOpen: (b: Booking) => void; onAdd: (d: Date) => void; onDay: (d: Date) => void;
+function WeekView({ anchor, byDay, quoteWindows, onOpen, onAdd, onDay }: {
+  anchor: Date; byDay: (d: Date) => Booking[]; quoteWindows: QuoteWindow[]; onOpen: (b: Booking) => void; onAdd: (d: Date) => void; onDay: (d: Date) => void;
 }) {
   const start = mondayOf(anchor);
   const days = Array.from({ length: 7 }, (_, i) => addDays(start, i));
@@ -331,6 +390,7 @@ function WeekView({ anchor, byDay, onOpen, onAdd, onDay }: {
     <div className="grid grid-cols-1 sm:grid-cols-7 gap-2">
       {days.map((d, i) => {
         const items = byDay(d);
+        const windows = windowsForDay(d, quoteWindows);
         return (
           <div key={i} className="rounded-xl border border-white/10 bg-navy-800 p-2 min-h-[120px]">
             <div className="flex items-center justify-between mb-2">
@@ -340,8 +400,8 @@ function WeekView({ anchor, byDay, onOpen, onAdd, onDay }: {
               <button onClick={() => onAdd(d)} aria-label="Add booking on this day" className="grid min-h-11 min-w-11 place-items-center text-slate-400 hover:text-sky-400 cursor-pointer"><Plus className="w-3.5 h-3.5" /></button>
             </div>
             <div className="space-y-1">
-              {items.length === 0 && <div className="text-[11px] text-slate-600">-</div>}
-              {items.map(b => <Chip key={b.id} b={b} onClick={() => onOpen(b)} />)}
+              {!items.length && !windows.length && <div className="text-[11px] text-slate-600">-</div>}
+              <CalendarEntries compact items={items} windows={windows} renderBooking={b => <Chip b={b} onClick={() => onOpen(b)} />} />
             </div>
           </div>
         );
@@ -351,8 +411,8 @@ function WeekView({ anchor, byDay, onOpen, onAdd, onDay }: {
 }
 
 // ─── Day ────────────────────────────────────────────────────────────────────
-function DayView({ day, items, onOpen, onAdd }: {
-  day: Date; items: Booking[]; onOpen: (b: Booking) => void; onAdd: () => void;
+function DayView({ day, items, windows, onOpen, onAdd }: {
+  day: Date; items: Booking[]; windows: QuoteWindow[]; onOpen: (b: Booking) => void; onAdd: () => void;
 }) {
   return (
     <div className="rounded-xl border border-white/10 bg-navy-800 p-4">
@@ -360,11 +420,11 @@ function DayView({ day, items, onOpen, onAdd }: {
         <div className="text-white font-semibold">{items.length} job{items.length !== 1 ? 's' : ''}</div>
         <button onClick={onAdd} className="inline-flex min-h-11 items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-400/30 bg-sky-400/10 text-sky-300 text-sm font-semibold cursor-pointer"><Plus className="w-4 h-4" /> Add on this day</button>
       </div>
-      {items.length === 0 ? (
+      {!items.length && !windows.length ? (
         <div className="text-slate-500 text-sm py-8 text-center">Nothing scheduled for {day.toLocaleDateString('en-AU', { day: 'numeric', month: 'long' })}.</div>
       ) : (
         <div className="space-y-2">
-          {items.map(b => (
+          <CalendarEntries items={items} windows={windows} renderBooking={b => (
             <button key={b.id} onClick={() => onOpen(b)} className="w-full flex items-center gap-3 p-3 rounded-lg border border-white/10 hover:border-sky-400/30 hover:bg-white/[0.03] text-left cursor-pointer">
               <div className="text-sky-300 text-sm font-semibold w-20 flex-shrink-0 inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5" /> {b.scheduledAt ? timeLabel(b.scheduledAt) : ''}</div>
               <div className="min-w-0 flex-1">
@@ -373,7 +433,7 @@ function DayView({ day, items, onOpen, onAdd }: {
               </div>
               <span className={`text-[10px] px-2 py-0.5 rounded font-semibold badge-${b.status}`}>{STATUS_LABEL[b.status]}</span>
             </button>
-          ))}
+          )} />
         </div>
       )}
     </div>

@@ -1,3 +1,4 @@
+import type { QuoteOffer } from './quoteOutreachTypes';
 import { STAFF_PROFILES, type StaffProfile } from './staff';
 
 export const SMS_READ_EVENT = 'crm:sms-read';
@@ -41,6 +42,7 @@ export type SmsMessage = {
   id: string; kind: SmsKind; recordId: string | null; phone: string; body: string;
   direction: 'inbound' | 'outbound'; status: string; sid?: string; error?: string;
   bookingIntro?: string;
+  quoteOffer?: QuoteOffer;
   automatic?: boolean; actor: string; createdAt: string; updatedAt: string;
   provider?: SmsProvider; senderNumber?: string; segments?: number; estimatedCostAud?: number;
   submittedAt?: string; retryAt?: string; attempts?: number; bookingReminderHours?: BookingSmsReminderHours;

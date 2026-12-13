@@ -6,7 +6,7 @@ import { SMS_SENT_EVENT } from '@/lib/smsTypes';
 import type { SmartAction, SmartActionRecord } from '@/lib/smartActionTypes';
 
 type PreviewAction = SmartAction & { preview?: string };
-type Overview = { actions: PreviewAction[]; welcome: string; smsEnabled: boolean; demo?: boolean };
+type Overview = { enabled: boolean; actions: PreviewAction[]; welcome?: string; smsEnabled: boolean; demo?: boolean };
 
 export default function SmartActions({ demoRequested = false }: { demoRequested?: boolean }) {
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -88,6 +88,7 @@ export default function SmartActions({ demoRequested = false }: { demoRequested?
   }
 
   const actions = overview?.actions.filter(action => !overview.demo || !handledExamples.includes(action.id)) ?? [];
+  if (!overview?.enabled) return null;
   return <section aria-labelledby="smart-actions-heading" className="rounded-xl border border-white/10 bg-navy-800 px-4 py-3">
     <header className="flex items-center justify-between gap-3">
       <h2 id="smart-actions-heading" className="font-semibold text-white">Smart Actions</h2>
@@ -99,7 +100,6 @@ export default function SmartActions({ demoRequested = false }: { demoRequested?
       <p>{feedback.headline}</p>
       {feedback.details?.length ? <ul className="mt-1 space-y-1">{feedback.details.map((detail, index) => <li key={index}>{detail}</li>)}</ul> : null}
     </div>}
-    {!overview && !feedback && <p role="status" className="py-2 text-sm text-slate-300">Checking for actions…</p>}
     {overview && !actions.length && <p className="py-2 text-sm text-slate-300">No actions to review.</p>}
     {overview && actions.length > 0 && !overview.smsEnabled &&
       <p className="py-2 text-sm text-amber-200">SMS sending is disabled.</p>}

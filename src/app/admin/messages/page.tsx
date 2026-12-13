@@ -8,6 +8,7 @@ import { AdminMobileNav, AdminMoreSheet, AdminSidebar, adminNavItems, useMoreShe
 import SmsPanel from '@/components/admin/SmsPanel';
 import { useStaffProfile } from '@/components/admin/StaffSession';
 import { smsPhone, smsReadLabel, SMS_READ_EVENT, type SmsConversation } from '@/lib/smsTypes';
+import { smsPreviewText } from '@/lib/smsReactions';
 
 const nav = adminNavItems();
 const messagesPath = '/admin/messages';
@@ -128,7 +129,7 @@ function Messages() {
                         <ProviderLabel conversation={item} />
                         {item.latest && <time className="shrink-0 text-xs text-slate-300" dateTime={item.latest.createdAt}>{shortDate.format(new Date(item.latest.createdAt))}</time>}
                       </div>
-                      <p className={'truncate text-sm ' + (item.unread ? 'font-semibold text-white' : 'text-slate-300')}>{item.latest ? (item.latest.direction === 'outbound' ? 'You: ' : '') + item.latest.body : item.phone}</p>
+                      <p className={'truncate text-sm ' + (item.unread ? 'font-semibold text-white' : 'text-slate-300')}>{item.latest ? smsPreviewText(item.latest) : item.phone}</p>
                       {item.latestIncomingReceipts?.filter(receipt => receipt.source === 'chatgpt' || receipt.profile !== profile).map(receipt =>
                         <p key={receipt.profile + receipt.source} className="truncate text-[11px] text-slate-400">{smsReadLabel(receipt)}</p>)}
                     </div>

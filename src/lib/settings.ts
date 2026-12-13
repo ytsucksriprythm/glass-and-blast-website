@@ -1,3 +1,4 @@
+import type { QuoteWindow } from './quoteOutreachTypes';
 import { DEFAULT_CALL_POLICY, type CallPolicy } from './callingTypes';
 import type { BookingSmsReminderHours } from './smsTypes';
 // App-wide, runtime-editable business settings — one singleton object, stored
@@ -7,6 +8,8 @@ import type { BookingSmsReminderHours } from './smsTypes';
 // only non-secret behavior/toggles live here.
 
 export interface AppSettings {
+  quoteOutreachEnabledAt: number | null;
+  quoteWindows: QuoteWindow[];
   callPolicy: CallPolicy;
   // Square card payments (see src/lib/square.ts). Requires SQUARE_ACCESS_TOKEN
   // + SQUARE_LOCATION_ID to also be set in env — this toggle can turn the
@@ -86,6 +89,8 @@ export interface AppSettings {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  quoteOutreachEnabledAt: null,
+  quoteWindows: [],
   callPolicy: DEFAULT_CALL_POLICY,
   squareCardPaymentsEnabled: false,
   squareSurchargePercent: Number(process.env.NEXT_PUBLIC_SQUARE_SURCHARGE_PERCENT || '1.9'),

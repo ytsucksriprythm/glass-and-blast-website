@@ -115,7 +115,28 @@ async function generate(phoneFilter?: string, refresh = false): Promise<ActionPl
       Date.parse(row.createdAt) > now - 7 * DAY) ? [{ phone, rows }] : [];
   }).slice(0, 6);
   const handledThreads = new Set<string>();
+  for (const [phone, history] of histories) {
+    const rows = threadRows(history);
+    const [reply, invitation] = rows;
+    const offer = invitation?.quoteOffer;
+    if (!offer || reply?.direction !== 'inbound' || optedOut.has(phone) || Date.parse(offer.expiresAt) <= now) continue;
+    const affirmative = /^(?:yes(?:[, ]+(?:please|that works(?: for me)?))?|that works(?: for me)?|sounds good|works for me|yep|yeah|perfect|book me in)(?:[,!. ]*(?:thanks|thank you))?[!. ]*$/i;
+    if (!affirmative.test(reply.body.trim())) continue;
+    const job = byId.get(offer.bookingId);
+    if (!job || phoneFor(job) !== phone || job.scheduledAt ||
+      !['uncontacted', 'contacted', 'quoted'].includes(job.status) ||
+      overlapsBooking(jobs, job.id, offer.start, offer.end)) continue;
+    const version = threadVersion(rows);
+    const item = plan('schedule', [version, job.id, job.updatedAt, offer.start], 'Book the free quote',
+      `Book ${job.name} for a free quote on ${toSydney(offer.start)?.label} and send confirmation.`,
+      job.name, phone, confirmation({ ...job, scheduledAt: offer.start, scheduledEnd: offer.end }),
+      { kind: 'booking', recordId: job.id }, 1, 0, undefined,
+      { id: job.id, before: null, endBefore: job.scheduledEnd, updatedAt: job.updatedAt, start: offer.start, end: offer.end, status: 'quote-booked' });
+    plans.push({ ...item, threadVersion: version, action: { ...item.action, messageId: reply.id, customerSms: reply.body } });
+    handledThreads.add(phone);
+  }
   if (settings.smartActionsAiEnabled) await Promise.all(threadCandidates.map(async ({ phone, rows }) => {
+    if (handledThreads.has(phone)) return;
     const linked = byPhone.get(phone) ?? [];
     const related = rows.find(row => row.recordId && linked.some(job => job.id === row.recordId))?.recordId;
     const latest = rows[0];
