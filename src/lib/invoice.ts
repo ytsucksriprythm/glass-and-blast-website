@@ -81,6 +81,8 @@ export interface Invoice {
   payBsb: string;
   payAccountNumber: string;
   cardPaymentUrl?: string | null;
+  stripeCheckoutSessionId?: string | null;
+  stripePaymentIntentId?: string | null;
 
   // Square Online Checkout (card payment link). `squarePaidAt` is a CLAIM from
   // Square's webhook only — same spirit as a customer's "I've paid" tap: it

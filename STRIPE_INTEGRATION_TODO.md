@@ -1,6 +1,6 @@
 # Stripe embedded Checkout setup
 
-This integration uses a standalone Checkout Studio form at `/checkout`. It is ready for configuration and testing with a Stripe sandbox product. Before collecting invoice payments, connect the invoice ID and amount to Checkout and implement payment reconciliation.
+The CRM's public invoice page uses Checkout Studio at `/checkout?invoice=...`. The invoice token identifies the job's invoice, and Stripe charges its server-side AUD total. The signed webhook reconciles successful payments against the stored Checkout Session and marks the invoice and linked bookings paid.
 
 ## Values to replace
 
@@ -13,7 +13,7 @@ This integration uses a standalone Checkout Studio form at `/checkout`. It is re
 | --- | --- | --- |
 | `mode` | `payment` | Keep for one-time cleaning payments. Set to subscription only if implementing recurring Stripe billing, including `payment_method_collection: 'always'`. |
 | `return_url` | `http://localhost:3000/return?session_id={CHECKOUT_SESSION_ID}` | Set `DOMAIN` to the actual origin, e.g. `https://glassandblast.com.au` in production. Keep the Session ID template. |
-| `line_items[0].price` | `price_...` | Set `STRIPE_PRICE_ID` to a real one-time AUD Price ID in the corresponding Stripe environment. For variable invoice totals, replace the fixed Price with server-derived invoice pricing before launch. |
+| `line_items[0].price` | `price_...` | Set `STRIPE_PRICE_ID` only for the standalone sandbox demonstration. Invoice payments use the invoice's exact total via inline AUD price data. |
 
 ## Configured parameters
 
@@ -58,7 +58,9 @@ This integration uses a standalone Checkout Studio form at `/checkout`. It is re
 
 - [Checkout page](src/app/checkout/page.tsx) renders the payment form.
 - [Checkout form](src/app/checkout/StripeCheckoutForm.tsx) initializes the Stripe Form SDK, mounts the iframe and forwards its confirm event to Stripe.
-- [Checkout Session API](src/app/api/create-checkout-session/route.ts) creates a one-time Session with server-side pricing and returns its client secret as JSON.
+- [Checkout Session API](src/app/api/create-checkout-session/route.ts) creates or reuses a one-time Session with server-side invoice pricing and returns its client secret as JSON.
+- [Stripe webhook](src/app/api/webhooks/stripe/route.ts) verifies event signatures and reconciles paid invoice Sessions.
+- [Public invoice](src/app/invoice/[token]/page.tsx) displays Pay by card when Stripe invoice payments are configured and enabled.
 - [Return page](src/app/return/page.tsx) retrieves the Session from Stripe and shows the verified status.
 - [Root layout](src/app/layout.tsx) loads Stripe.js from Stripe's CDN before hydration.
 
@@ -74,13 +76,12 @@ With matching test keys and a test Price, use Stripe's [test card numbers](https
 
 Use any future expiry and a three-digit CVC. Verify the Checkout Session status in the Stripe sandbox Dashboard and check the return page after confirmation.
 
-## Before going live
+## Invoice payments
 
-- Link Checkout to the CRM invoice using its existing public token. Calculate the payable AUD amount on the server from that invoice and store the Stripe Session/PaymentIntent identifiers against the invoice.
-- Add a Stripe-specific signed webhook handler. Configure `STRIPE_WEBHOOK_SECRET=whsec_...` in the server environment when the handler is implemented. Listen for `checkout.session.completed`, `checkout.session.async_payment_succeeded` and `checkout.session.async_payment_failed`. Verify the signature against the raw request, confirm the amount, currency and invoice association, and reconcile successful payments idempotently through the existing CRM paid-status workflow.
-- Test payment reconciliation, expired sessions, repeated callbacks and async payments. The return page currently reports the Stripe status only.
-- Connect the invoice payment action to the embedded form when reconciliation is ready. The existing manual payment link and Square flows remain available.
-- Confirm your product pricing and payment methods, then use matching live keys and live Prices for production.
+- Configure the Stripe event destination at `https://glassandblast.com.au/api/webhooks/stripe` for the three Checkout Session events listed in the webhook handler. Save its signing secret as a sensitive server variable named `STRIPE_WEBHOOK_SECRET`.
+- Set `STRIPE_INVOICE_PAYMENTS_ENABLED=true` in the environment hosting the invoice checkout and configure matching Stripe publishable and server credentials. It is disabled unless all these variables exist.
+- Confirm the Stripe Dashboard payment methods. Use a sandbox and isolated CRM data for successful payment, decline and async payment testing. Existing manual card links take precedence over Stripe.
+- Monitor webhook delivery failures for payments that require manual reconciliation, such as an invoice total changed while a customer was paying.
 
 ## Resources
 

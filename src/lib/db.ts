@@ -599,6 +599,7 @@ export async function ensureSchema(): Promise<void> {
       await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS booking_ids TEXT NOT NULL DEFAULT '[]'`;
       await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS payment_method TEXT`;
       await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS card_payment_url TEXT`;
+      await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS stripe_checkout_session_id TEXT, ADD COLUMN IF NOT EXISTS stripe_payment_intent_id TEXT`;
       await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS square_payment_link_url TEXT`;
       await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS square_order_id TEXT`;
       await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS square_payment_id TEXT`;
@@ -2571,6 +2572,8 @@ function rowToInvoice(r: any): Invoice {
     replacementInvoiceId: r.replacement_invoice_id ?? null,
     paymentMethod: r.payment_method ?? null,
     cardPaymentUrl: r.card_payment_url ?? null,
+    stripeCheckoutSessionId: r.stripe_checkout_session_id ?? null,
+    stripePaymentIntentId: r.stripe_payment_intent_id ?? null,
     squarePaymentLinkUrl: r.square_payment_link_url ?? null,
     squareOrderId: r.square_order_id ?? null,
     squarePaymentId: r.square_payment_id ?? null,
@@ -2884,6 +2887,62 @@ async function syncInvoicePaidToBookings(cur: Invoice, updated: Invoice): Promis
       if (b && !b.paid) await updateBooking(bid, { paid: true });
     } catch { /* best-effort */ }
   }
+}
+
+export async function saveStripeInvoiceSession(invoice: Invoice, sessionId: string, cents: number): Promise<boolean> {
+  if (sql) {
+    await ensureSchema();
+    const rows = await sql`
+      UPDATE invoices SET stripe_checkout_session_id = ${sessionId}
+      WHERE id = ${invoice.id}
+        AND status IN ('draft', 'sent')
+        AND ROUND(total * 100) = ${cents}
+        AND stripe_checkout_session_id IS NOT DISTINCT FROM ${invoice.stripeCheckoutSessionId ?? null}
+      RETURNING id
+    `;
+    return rows.length > 0;
+  }
+  const rows = readInvoices();
+  const current = rows.find(row => row.id === invoice.id);
+  if (!current || !['draft', 'sent'].includes(current.status) || Math.round(current.total * 100) !== cents ||
+      (current.stripeCheckoutSessionId ?? null) !== (invoice.stripeCheckoutSessionId ?? null)) return false;
+  current.stripeCheckoutSessionId = sessionId;
+  writeInvoices(rows);
+  return true;
+}
+
+export async function settleStripeInvoice(invoiceId: string, sessionId: string, paymentId: string, cents: number): Promise<boolean> {
+  const cur = await getInvoiceById(invoiceId);
+  if (!cur) return false;
+  if (cur.stripePaymentIntentId === paymentId && cur.status === 'paid') return true;
+  if (cur.stripeCheckoutSessionId !== sessionId || !['draft', 'sent'].includes(cur.status) ||
+      Math.round(cur.total * 100) !== cents) return false;
+  let updated: Invoice;
+  if (sql) {
+    await ensureSchema();
+    const [row] = await sql`
+      UPDATE invoices SET status = 'paid', payment_method = 'card', paid_at = COALESCE(paid_at, now()),
+        stripe_payment_intent_id = ${paymentId}, updated_at = now()
+      WHERE id = ${invoiceId} AND stripe_checkout_session_id = ${sessionId}
+        AND status IN ('draft', 'sent') AND ROUND(total * 100) = ${cents}
+      RETURNING *
+    `;
+    if (!row) return (await getInvoiceById(invoiceId))?.stripePaymentIntentId === paymentId;
+    updated = rowToInvoice(row);
+  } else {
+    const rows = readInvoices();
+    const index = rows.findIndex(row => row.id === invoiceId);
+    const current = rows[index];
+    if (!current || current.stripeCheckoutSessionId !== sessionId || !['draft', 'sent'].includes(current.status) ||
+        Math.round(current.total * 100) !== cents) return false;
+    const now = new Date().toISOString();
+    updated = { ...current, status: 'paid', paymentMethod: 'card', paidAt: current.paidAt ?? now,
+      stripePaymentIntentId: paymentId, updatedAt: now };
+    rows[index] = updated;
+    writeInvoices(rows);
+  }
+  await syncInvoicePaidToBookings(cur, updated);
+  return true;
 }
 
 export async function updateInvoice(id: string, rawUpdates: Partial<Invoice>): Promise<Invoice | null> {

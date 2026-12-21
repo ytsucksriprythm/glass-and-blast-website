@@ -35,7 +35,7 @@ type StripeFactory = (key: string) => {
   };
 };
 
-export default function StripeCheckoutForm({ publishableKey }: { publishableKey: string }) {
+export default function StripeCheckoutForm({ publishableKey, invoiceToken }: { publishableKey: string; invoiceToken?: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const confirming = useRef(false);
@@ -51,6 +51,8 @@ export default function StripeCheckoutForm({ publishableKey }: { publishableKey:
         // Start loading the Checkout Session before mounting the iframe.
         const clientSecret = fetch('/api/create-checkout-session', {
           method: 'POST', signal: controller.signal,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ invoiceToken }),
         }).then(async response => {
           const data = await response.json();
           if (!response.ok || typeof data.client_secret !== 'string') {
@@ -91,7 +93,7 @@ export default function StripeCheckoutForm({ publishableKey }: { publishableKey:
       controller.abort();
       form?.destroy?.();
     };
-  }, [publishableKey]);
+  }, [publishableKey, invoiceToken]);
 
   return (
     <>

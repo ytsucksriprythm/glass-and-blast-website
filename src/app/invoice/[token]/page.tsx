@@ -11,6 +11,7 @@ import MarkPaidButton from '@/components/MarkPaidButton';
 import PayByCardButton from '@/components/PayByCardButton';
 import CancelledInvoiceNotice from '@/components/CancelledInvoiceNotice';
 import type { Invoice } from '@/lib/invoice';
+import { stripeInvoiceConfigured } from '@/lib/stripeInvoice';
 
 // Lazily create (or refresh, if the total has drifted) the Square payment
 // link the first time an unpaid invoice is viewed publicly. Best-effort: if
@@ -56,7 +57,8 @@ export default async function PublicInvoicePage({ params }: { params: Promise<{ 
   if (!invoice) notFound();
   const settings = await getSettings();
   const manualCardUrl = parseCardPaymentUrl(invoice.cardPaymentUrl);
-  if (!manualCardUrl) invoice = await ensureSquareLink(invoice, settings);
+  const stripePayable = stripeInvoiceConfigured() && invoice.total >= 0.50 && !manualCardUrl;
+  if (!manualCardUrl && !stripePayable) invoice = await ensureSquareLink(invoice, settings);
 
   const cancelled = invoice.status === 'cancelled';
   const replacement = cancelled && invoice.replacementInvoiceId && invoice.replacementInvoiceId !== invoice.id
@@ -65,7 +67,7 @@ export default async function PublicInvoicePage({ params }: { params: Promise<{ 
   const replacementHref = replacement && replacement.status !== 'cancelled' ? `/invoice/${replacement.token}` : null;
   const cardPaymentUrl = invoice.status === 'paid' || cancelled
     ? null
-    : manualCardUrl ?? (settings.squareCardPaymentsEnabled ? invoice.squarePaymentLinkUrl : null);
+    : manualCardUrl ?? (stripePayable ? `/checkout?invoice=${encodeURIComponent(invoice.token)}` : settings.squareCardPaymentsEnabled ? invoice.squarePaymentLinkUrl : null);
 
   const invoiceDocument = (
     <div className="mx-auto w-full" style={{ maxWidth: '820px' }}>
@@ -85,7 +87,7 @@ export default async function PublicInvoicePage({ params }: { params: Promise<{ 
             <PayByCardButton
               token={invoice.token}
               href={cardPaymentUrl}
-              label={manualCardUrl ? 'Pay by card' : `Pay by card: ${money(cardTotal(invoice.total, settings.squareSurchargePercent))} (incl. card surcharge)`}
+              label={manualCardUrl ? 'Pay by card' : stripePayable ? `Pay by card · ${money(invoice.total)}` : `Pay by card: ${money(cardTotal(invoice.total, settings.squareSurchargePercent))} (incl. card surcharge)`}
             />
           )}
         />
